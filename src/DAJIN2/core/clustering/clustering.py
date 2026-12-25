@@ -5,9 +5,8 @@ from pathlib import Path
 
 import numpy as np
 from scipy.sparse import csr_matrix, spmatrix, vstack
-from sklearn import config_context
 from sklearn.cluster import BisectingKMeans
-from sklearn.metrics import silhouette_score
+from sklearn.metrics import pairwise_distances_chunked
 
 from DAJIN2.core.clustering.strand_bias_handler import remove_biased_clusters
 from DAJIN2.utils import config, fileio
@@ -25,9 +24,58 @@ def count_number_of_clusters(labels_control: list[int], coverage_control: int) -
     return sum(1 for control_reads in Counter(labels_control).values() if control_reads / coverage_control > 0.01)
 
 
+def group_identical_rows(X: spmatrix) -> tuple[csr_matrix, np.ndarray]:
+    """Return the unique rows of X, and the index of the unique row for each row."""
+    X = csr_matrix(X, copy=True)
+    X.sum_duplicates()
+    X.eliminate_zeros()
+    index_by_row = {}
+    first_rows = []
+    row_indices = np.empty(X.shape[0], dtype=np.int64)
+    for i, (start, end) in enumerate(zip(X.indptr[:-1], X.indptr[1:])):
+        key = (X.indices[start:end].tobytes(), X.data[start:end].tobytes())
+        if key not in index_by_row:
+            index_by_row[key] = len(first_rows)
+            first_rows.append(i)
+        row_indices[i] = index_by_row[key]
+    return X[first_rows], row_indices
+
+
+def calc_silhouette_score(X_unique: csr_matrix, row_indices: np.ndarray, labels: list[int]) -> float:
+    """
+    Calculate the same value as `sklearn.metrics.silhouette_score` from the unique rows.
+
+    Most reads have identical scores after sequence errors are removed,
+    so the distances between all reads, which require most of the computation time, do not have to be calculated.
+    """
+    _, labels = np.unique(labels, return_inverse=True)
+    counts = np.zeros((X_unique.shape[0], labels.max() + 1))
+    np.add.at(counts, (row_indices, labels), 1)
+    cluster_sizes = counts.sum(axis=0)
+
+    total = 0.0
+    start = 0
+    # The distances are calculated within this memory size (MiB)
+    for distances in pairwise_distances_chunked(X_unique, working_memory=128):
+        counts_chunk = counts[start : start + len(distances)]
+        start += len(distances)
+        distances_to_clusters = distances @ counts
+        for label, cluster_size in enumerate(cluster_sizes):
+            rows = np.flatnonzero(counts_chunk[:, label])
+            if cluster_size == 1 or len(rows) == 0:  # The silhouette of a cluster with a single read is 0
+                continue
+            intra = distances_to_clusters[rows, label] / (cluster_size - 1)
+            inter = np.delete(distances_to_clusters[rows] / cluster_sizes, label, axis=1).min(axis=1)
+            maximum = np.maximum(intra, inter)
+            silhouettes = np.divide(inter - intra, maximum, out=np.zeros_like(maximum), where=maximum > 0)
+            total += float(counts_chunk[rows, label] @ silhouettes)
+    return total / len(row_indices)
+
+
 def optimize_labels(X: spmatrix, coverage_sample: int, coverage_control: int) -> list[int]:
     labels_best = [1 for _ in range(coverage_sample)]
     prev_silhouette_score = -1
+    X_unique, row_indices = group_identical_rows(X)
 
     for n_clusters in range(2, coverage_sample):
         np.random.seed(seed=1)
@@ -38,9 +86,7 @@ def optimize_labels(X: spmatrix, coverage_sample: int, coverage_control: int) ->
 
         num_labels_control = count_number_of_clusters(labels_control, coverage_control)
         if len(Counter(labels_sample)) > 1:
-            # The distances between all reads are calculated within this memory size (MiB). The default is 1024.
-            with config_context(working_memory=128):
-                current_silhouette_score = silhouette_score(X, labels_all)
+            current_silhouette_score = calc_silhouette_score(X_unique, row_indices, labels_all)
         else:
             current_silhouette_score = -1
 

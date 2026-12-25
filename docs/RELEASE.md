@@ -44,6 +44,10 @@
 
 - Accept one analysis at a time in the GUI. Starting another analysis could mix the files and logs of the running one.
 
+## 🚀 Performance
+
+- Reduce the computation time of clustering without changing the results. Distances are calculated only between the reads whose mutations differ.
+
 ## 🔧 Maintenance
 
 - Verify SSL certificates when genome information is downloaded, and escape allele and sample names embedded in the scripts of reports.
