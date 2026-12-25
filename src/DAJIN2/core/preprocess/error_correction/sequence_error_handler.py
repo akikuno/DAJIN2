@@ -23,6 +23,22 @@ from DAJIN2.utils.fastx_handler import read_fastq
 ###############################################################################
 
 
+def check_number_of_reads(num_reads: int, name: str, min_reads: int) -> None:
+    if num_reads < min_reads:
+        raise ValueError(
+            f"Usable reads of {name} aligned to the control allele: {num_reads} (at least {min_reads} required). "
+            "Check that the FASTQ files contain enough reads and that the control allele in the FASTA file is correct."
+        )
+
+
+def load_midsv_on_control_allele(tempdir: Path, control_or_sample: str) -> Iterable[dict]:
+    """Return an empty list when no reads are aligned, because the file is not created."""
+    path_midsv = Path(
+        tempdir, control_or_sample, "midsv", to_allele_key("control"), f"{control_or_sample}_midsv.jsonl"
+    )
+    return fileio.read_jsonl(path_midsv) if path_midsv.exists() else []
+
+
 def convert_nm_tag(midsv_tags: list[str]) -> str:
     """Convert MIDSV tokens with '=N' reference bases to N and mapped bases to M."""
     return "".join(["N" if midsv_handler.is_n_tag(tag) else "M" for tag in midsv_tags])
@@ -42,11 +58,10 @@ def extract_n_features(nm_tags: Iterable[str]) -> np.ndarray[np.float64]:
 
 def detect_sequence_error_reads_in_control(ARGS) -> None:
     # Convert MIDSV tags to compact NM feature strings.
-    control_key = to_allele_key("control")
-    midsv_control = fileio.read_jsonl(
-        Path(ARGS.tempdir, ARGS.control_name, "midsv", control_key, f"{ARGS.control_name}_midsv.jsonl")
-    )
-    nm_tags, qnames = zip(*[(convert_nm_tag(m["MIDSV"].split(",")), m["QNAME"]) for m in midsv_control])
+    midsv_control = load_midsv_on_control_allele(ARGS.tempdir, ARGS.control_name)
+    reads = [(convert_nm_tag(m["MIDSV"].split(",")), m["QNAME"]) for m in midsv_control]
+    check_number_of_reads(len(reads), ARGS.control_name, min_reads=2)  # The reads are divided into two groups
+    nm_tags, qnames = zip(*reads)
 
     X = extract_n_features(nm_tags)
     kmeans = KMeans(n_clusters=2, random_state=1)
@@ -62,6 +77,7 @@ def detect_sequence_error_reads_in_control(ARGS) -> None:
     # Collect QNAMEs of sequences with or without sequence errors
     qnames_with_error = [qname for qname, label in zip(qnames, labels) if label == error_label]
     qnames_without_error = [qname for qname, label in zip(qnames, labels) if label != error_label]
+    check_number_of_reads(len(qnames_without_error), ARGS.control_name, min_reads=2)
 
     error_fraction = len(qnames_with_error) / len(qnames)
 
@@ -100,10 +116,11 @@ def detect_sequence_error_reads_in_sample(ARGS) -> None:
     n_features_with_error = extract_n_features(nm_tags_with_error)
 
     path_midsv_sample = Path(ARGS.tempdir, ARGS.sample_name, "midsv", control_key, f"{ARGS.sample_name}_midsv.jsonl")
-    midsv_sample = fileio.read_jsonl(path_midsv_sample)
+    midsv_sample = load_midsv_on_control_allele(ARGS.tempdir, ARGS.sample_name)
     nm_tags_sample = (convert_nm_tag(m["MIDSV"].split(",")) for m in midsv_sample)
 
     n_features_sample = extract_n_features(nm_tags_sample)
+    check_number_of_reads(len(n_features_sample), ARGS.sample_name, min_reads=1)
     if len(n_features_with_error) == 0 or len(n_features_without_error) == 0:
         # Sequence errors cannot be learned when all control reads are the same, such as reads without unknown bases
         labels = np.zeros(len(n_features_sample), dtype=int)
