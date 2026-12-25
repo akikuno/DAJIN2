@@ -52,8 +52,8 @@
 - Fix mutations that were missed when only some of the reads of a knock-in allele have them (e.g. a substitution in 40% of the reads of a flox allele). All of these reads were reported as the same allele. **Please re-run analyses if it is important to distinguish knock-in alleles with and without additional mutations.**
   Inside the knock-in sequence and within 10 bases of the junctions of large mutations, where sequencing errors cannot be estimated from the control, only mutations in 20-80% of the reads of the allele are used to divide the reads.
 
-- Fix false alleles that lack a substitution shared by many reads (e.g. in homozygous samples). Bases misread or lost at the substitution are now regarded as sequencing errors when they are infrequent.
-  Reads with the same base as the control at the substitution can still be reported as a minor allele, because they cannot be distinguished from unedited reads.
+- Fix false alleles that lack a substitution shared by many reads (e.g. in homozygous samples). Bases misread or lost at the substitution are now regarded as sequencing errors when they are infrequent, even when they are aligned to an adjacent base.
+  Reads with the same base as the control at the substitution are included in the allele with the substitution, when most of the reads have the substitution and the reads are as rare as sequencing errors. **Therefore, a control allele of about 1% or less, depending on the error rate, is not reported in such samples.**
 
 - Fix false alleles caused by sequencing errors near an insertion or a deletion shared by many reads (e.g. in homozygous or compound heterozygous samples).
   Reads whose sequence around the insertion or deletion is infrequent and differs by one or two bases from a much more frequent one are now assigned to the allele of the latter.
@@ -64,13 +64,15 @@
 - Fix additional mutations that were missed when all the reads have another mutation in common (e.g. all the reads have a substitution, and 40% of them have one more).
 
 - Fix the report depending on the order of alleles in the FASTA file when all the reads match two or more alleles equally well. An allele that no read supports could be reported as `intact` at 100%.
-  A base different from both the control and the allele at the designed mutation (e.g. `C` where the control has `T` and the allele has `G`) is now included in the sequence of the allele.
+  A base different from both the control and the allele at the designed mutation (e.g. `C` where the control has `T` and the allele has `G`) is now included in the sequence of the allele when most of the reads of the allele have it.
 
 - Do not include the outputs of failed samples in the reports of batch mode, and analyze the remaining samples even when a sample fails on the way of saving its results.
 
 - Do not describe unknown bases (`N`) inside an allele as mutations in VCF files, when the allele is described by its annotation on the control.
 
 - Fix batch mode waiting forever, or finishing without an error, when a process is killed (e.g. due to insufficient memory).
+
+- Use the UCSC download servers `hgdownload.soe.ucsc.edu` and `hgdownload.gi.ucsc.edu`, and verify their SSL certificates.
 
 - Stop before the analysis with an explanation when the name is longer than 255 bytes, or when a batch file contains the same directory written in different ways (e.g. a relative path and an absolute path).
   The sample and control must be different directories with different names. Upper and lower cases of directory names are not distinguished on any operating system.

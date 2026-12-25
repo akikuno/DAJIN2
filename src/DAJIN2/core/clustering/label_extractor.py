@@ -11,7 +11,11 @@ from DAJIN2.core.clustering.major_indel_handler import correct_errors_around_maj
 from DAJIN2.core.clustering.score_handler import annotate_score, make_score
 from DAJIN2.core.clustering.strand_bias_handler import count_strand_distribution
 from DAJIN2.core.clustering.substituted_loci_handler import (
+    calc_substitution_error_rates,
     extract_errors_at_substitutions,
+    extract_reversions,
+    realign_around_substitutions,
+    restore_reversions,
     restore_substitutions,
 )
 from DAJIN2.utils import fileio
@@ -98,10 +102,12 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
         unique_id = str(uuid.uuid4())
         path_sample = Path(TEMPDIR, SAMPLE_NAME, "clustering", f"tmp_{allele_key}_{unique_id}.jsonl")
         count_control = fileio.load_pickle(path_count_control)
+        reads = realign_around_substitutions(reads, mutation_loci, count_control, sequence)
         errors = extract_errors_at_substitutions(reads, mutation_loci, count_control)
-        reads_corrected = correct_errors_around_major_indels(
-            restore_substitutions(reads, errors), count_control, sequence
-        )
+        error_rates = calc_substitution_error_rates(read["MIDSV"] for read in fileio.read_jsonl(path_control))
+        reversions = extract_reversions(reads, mutation_loci, error_rates)
+        reads_corrected = restore_reversions(restore_substitutions(reads, errors), reversions)
+        reads_corrected = correct_errors_around_major_indels(reads_corrected, count_control, sequence)
         fileio.write_jsonl(data=reads_corrected, file_path=path_sample)
 
         # Calculate scores to temporary files
