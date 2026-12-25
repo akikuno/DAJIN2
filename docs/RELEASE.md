@@ -32,9 +32,9 @@
 - Add six columns to `read_summary.xlsx` to help judge whether a minor allele really exists. No allele is removed by these indicators.
   - `Percent of full-length reads`: the percentage of the reads that reach within 50 bases of both ends of the allele.
   - `Percent of reads with other large mutations`: the percentage of the reads with a deletion, insertion, or inversion of 50 bases or more that the allele does not have.
-  - `Percent of sample reads with the same mutation` and `Percent of control reads with the same mutation`: how frequent the mutation of the allele is in all the reads of the sample and in those of the control.
+  - `Percent of sample reads with the same mutation` and `Percent of control reads with the same mutation`: how frequent the mutation of the allele is in all the reads of the sample and in those of the control. Mutations shared with a more abundant allele are not evaluated, if the allele has others.
   - `Possible sequencing errors of`: a more abundant mutant allele from which the allele differs by only one or two bases.
-  - `Possible PCR chimera of`: two more abundant alleles whose first and second parts compose the allele (e.g. an allele with only one of the two loxP sites).
+  - `Possible PCR chimera of`: two alleles, twice or more as abundant as the allele, whose first and second parts compose it (e.g. an allele with only one of the two loxP sites).
 
 ## 🐛 Bug Fixes
 
@@ -52,11 +52,11 @@
 - Fix mutations that were missed when only some of the reads of a knock-in allele have them (e.g. a substitution in 40% of the reads of a flox allele). All of these reads were reported as the same allele. **Please re-run analyses if it is important to distinguish knock-in alleles with and without additional mutations.**
   Inside the knock-in sequence and within 10 bases of the junctions of large mutations, where sequencing errors cannot be estimated from the control, only mutations in 20-80% of the reads of the allele are used to divide the reads.
 
-- Fix false alleles that lack a substitution shared by many reads (e.g. in homozygous samples). Bases misread or lost at the substitution are now regarded as sequencing errors when they are infrequent, even when they are aligned to an adjacent base. A deletion of the substituted base in 5% or more of the reads with the substitution (15% when the substitution creates a homopolymer) is retained as a possible allele.
+- Fix false alleles that lack a substitution shared by many reads (e.g. in homozygous samples). Bases misread or lost at the substitution are now regarded as sequencing errors when they are infrequent, even when they are aligned to an adjacent base. They are retained as a possible allele when they are more frequent than expected from the errors of the control. The expected rate of deletions is estimated from the homopolymers of the same base and length in the control allele.
   Reads with the same base as the control at the substitution are included in the allele with the substitution, when most of the reads have the substitution and the percentage of the reads can be explained by twice the average error rate of the control. **Therefore, a rare allele that lacks only one of the substitutions, including the control allele when there is only one substitution, is not reported in such samples.** The limit depends on the error rate of the reads (e.g. several percent when the error rate is high). Reads that lack two or more of the substitutions are not modified.
 
 - Fix false alleles caused by sequencing errors near an insertion, a deletion, or substitutions within 5 bases of each other (e.g. those of a codon), when many reads share them (e.g. in homozygous or compound heterozygous samples).
-  Reads whose sequence around these mutations is infrequent and differs by one or two bases from a much more frequent one are now assigned to the allele of the latter. Reads are not reassigned when they share a mutation too frequent to be an error (5% or more of the reads of the abundant sequence, or 15% in homopolymers).
+  Reads whose sequence around these mutations is infrequent and differs by one or two bases from a much more frequent one are now assigned to the allele of the latter. Reads are not reassigned when they share a mutation too frequent to be an error (5% or more of the reads of the abundant sequence, or more than expected from the control in homopolymers).
 
 - Improve the sequences of automatically detected large insertions, which reduces false alleles.
   The inserted sequence was taken from a single read when all the reads had different sequencing errors. It is now estimated by the majority of up to 100 reads.

@@ -5,6 +5,11 @@ from itertools import groupby
 
 from rapidfuzz.distance import Levenshtein
 
+from DAJIN2.core.clustering.homopolymer_error_handler import (
+    MAX_LOSS_RATE,
+    estimate_loss_rate,
+    is_explained_by_errors,
+)
 from DAJIN2.utils.midsv_handler import convert_midsvs_to_sequence, is_inversion_tag, is_n_tag
 
 """
@@ -23,7 +28,6 @@ NUM_BASES_AROUND_MUTATIONS = 10
 MAX_LENGTH_OF_REGION = 100
 MAX_DISTANCE = 2
 MAX_RATIO_OF_ERRORS = 0.03
-MAX_RATIO_OF_HOMOPOLYMER_ERRORS = 0.15  # The length of a homopolymer is frequently misread
 MIN_LENGTH_OF_HOMOPOLYMER = 3
 MIN_RATIO_OF_SUPPORTED_MUTATIONS = 0.05  # The sum of the reads that have the mutation and any other errors
 
@@ -71,32 +75,33 @@ def extract_regions(reads: list[dict], count_control: dict[str, list[int]]) -> l
     return [(start, end) for start, end in regions if end - start <= MAX_LENGTH_OF_REGION]
 
 
-def differs_in_homopolymer(sequence: str, other: str) -> bool:
-    """Return True when the only difference is the length of a homopolymer of `other` by one base."""
+def find_misread_homopolymer(sequence: str, other: str) -> tuple[str, int] | None:
+    """Return (base, length) of the homopolymer of `other` when the only difference is its length by one base."""
     runs, runs_other = ([(base, len(list(run))) for base, run in groupby(s)] for s in (sequence, other))
     if [base for base, _ in runs] != [base for base, _ in runs_other]:
-        return False
-    differences = [
-        (length, length_other) for (_, length), (_, length_other) in zip(runs, runs_other) if length != length_other
-    ]
-    return (
-        len(differences) == 1
-        and abs(differences[0][0] - differences[0][1]) == 1
-        and (differences[0][1] >= MIN_LENGTH_OF_HOMOPOLYMER)
-    )
+        return None
+    differences = [run + (length,) for run, (_, length) in zip(runs_other, runs) if run[1] != length]
+    if len(differences) != 1:
+        return None
+    base, length_other, length = differences[0]
+    if abs(length - length_other) != 1 or length_other < MIN_LENGTH_OF_HOMOPOLYMER:
+        return None
+    return base, length_other
 
 
-def is_homopolymer_error(sequence: str, position: int, base: str) -> bool:
-    """Return True when the insertion or deletion of the base at the position changes the length of a homopolymer."""
+def get_length_of_homopolymer(sequence: str, position: int, base: str) -> int:
+    """Return the length of the homopolymer into which the base is inserted, or from which it is deleted."""
     start = end = position
     while start > 0 and sequence[start - 1] == base:
         start -= 1
     while end < len(sequence) and sequence[end] == base:
         end += 1
-    return end - start >= MIN_LENGTH_OF_HOMOPOLYMER
+    return end - start
 
 
-def retain_supported_mutations(replacements: dict[str, str], counts: Counter) -> dict[str, str]:
+def retain_supported_mutations(
+    replacements: dict[str, str], counts: Counter, loss_rates: dict[tuple[str, int], list[float]]
+) -> dict[str, str]:
     """
     Exclude the sequences with a mutation that is too frequent to be an error.
 
@@ -108,20 +113,37 @@ def retain_supported_mutations(replacements: dict[str, str], counts: Counter) ->
         mutations[sequence] = set()
         for tag, position, position_sequence in Levenshtein.editops(other, sequence):
             base = other[position] if tag == "delete" else sequence[position_sequence]
-            is_homopolymer = tag != "replace" and is_homopolymer_error(other, position, base)
-            mutations[sequence].add((other, tag, position, base, is_homopolymer))
+            length = get_length_of_homopolymer(other, position, base) if tag != "replace" else 0
+            mutations[sequence].add((other, tag, position, base, length))
         num_reads.update(dict.fromkeys(mutations[sequence], counts[sequence]))
 
-    supported = {
-        mutation
-        for mutation, count in num_reads.items()
-        if count / counts[mutation[0]]
-        >= (MAX_RATIO_OF_HOMOPOLYMER_ERRORS if mutation[-1] else MIN_RATIO_OF_SUPPORTED_MUTATIONS)
-    }
+    supported = set()
+    for mutation, count in num_reads.items():
+        other, _, _, base, length = mutation
+        max_ratio = MIN_RATIO_OF_SUPPORTED_MUTATIONS
+        if length >= MIN_LENGTH_OF_HOMOPOLYMER:
+            max_ratio = max(max_ratio, estimate_loss_rate(loss_rates, base, length))
+        if count / counts[other] >= max_ratio and not (
+            length >= MIN_LENGTH_OF_HOMOPOLYMER and is_explained_by_errors(count, count + counts[other], max_ratio)
+        ):
+            supported.add(mutation)
     return {sequence: other for sequence, other in replacements.items() if supported.isdisjoint(mutations[sequence])}
 
 
-def find_replacements(counts: Counter, sequence_reference: str) -> dict[str, str]:
+def is_misread(sequence: str, other: str, counts: Counter, loss_rates: dict[tuple[str, int], list[float]]) -> bool:
+    """Return True when the sequence is so infrequent that it can be derived from the other by errors."""
+    if counts[sequence] < counts[other] * MAX_RATIO_OF_ERRORS:
+        return True
+    homopolymer = find_misread_homopolymer(sequence, other)
+    if homopolymer is None:
+        return False
+    loss_rate = max(MAX_RATIO_OF_ERRORS, estimate_loss_rate(loss_rates, *homopolymer))
+    return is_explained_by_errors(counts[sequence], counts[sequence] + counts[other], loss_rate)
+
+
+def find_replacements(
+    counts: Counter, sequence_reference: str, loss_rates: dict[tuple[str, int], list[float]]
+) -> dict[str, str]:
     """Return {infrequent sequence: similar and much more frequent sequence}."""
     ranked = sorted(counts, key=lambda sequence: (-counts[sequence], sequence))
     replacements = {}
@@ -130,23 +152,22 @@ def find_replacements(counts: Counter, sequence_reference: str) -> dict[str, str
             continue
         distances = {}
         for other in ranked:
-            ratio = counts[sequence] / counts[other]
-            if ratio >= MAX_RATIO_OF_HOMOPOLYMER_ERRORS:
+            if counts[sequence] >= counts[other] * MAX_LOSS_RATE:
                 break
             if other in replacements:
                 continue
-            if ratio >= MAX_RATIO_OF_ERRORS and not differs_in_homopolymer(sequence, other):
-                continue
             distance = Levenshtein.distance(sequence, other, score_cutoff=MAX_DISTANCE)
-            if distance <= MAX_DISTANCE:
+            if distance <= MAX_DISTANCE and is_misread(sequence, other, counts, loss_rates):
                 distances[other] = distance
         nearest = [other for other, distance in distances.items() if distance == min(distances.values())]
         if len(nearest) == 1:
             replacements[sequence] = nearest[0]
-    return retain_supported_mutations(replacements, counts)
+    return retain_supported_mutations(replacements, counts, loss_rates)
 
 
-def correct_alignments(alignments: list[tuple[str, ...]], sequence_reference: str) -> list[tuple[str, ...]]:
+def correct_alignments(
+    alignments: list[tuple[str, ...]], sequence_reference: str, loss_rates: dict[tuple[str, int], list[float]]
+) -> list[tuple[str, ...]]:
     """Correct the MIDSV tags of the reads in a region."""
     counts_alignments: dict[str, Counter] = {}
     sequences = {}
@@ -157,7 +178,7 @@ def correct_alignments(alignments: list[tuple[str, ...]], sequence_reference: st
         counts_alignments.setdefault(sequences[tags], Counter())[tags] = count
 
     counts = Counter({sequence: sum(count.values()) for sequence, count in counts_alignments.items()})
-    replacements = find_replacements(counts, sequence_reference)
+    replacements = find_replacements(counts, sequence_reference, loss_rates)
 
     # Reads with the same sequence share the most frequent alignment
     representatives = {s: max(count, key=lambda tags: (count[tags], tags)) for s, count in counts_alignments.items()}
@@ -166,7 +187,10 @@ def correct_alignments(alignments: list[tuple[str, ...]], sequence_reference: st
 
 
 def correct_errors_around_major_mutations(
-    reads: list[dict], regions: list[tuple[int, int]], sequence_reference: str
+    reads: list[dict],
+    regions: list[tuple[int, int]],
+    sequence_reference: str,
+    loss_rates: dict[tuple[str, int], list[float]],
 ) -> list[dict]:
     """Correct the MIDSV tags around major mutations. The input reads are not modified."""
     if not regions:
@@ -179,7 +203,7 @@ def correct_errors_around_major_mutations(
         for region, (start, end) in zip(alignments, regions):
             region.append(tuple(midsv_tags[start:end]))
     corrected = [
-        correct_alignments(region, sequence_reference[start:end].upper())
+        correct_alignments(region, sequence_reference[start:end].upper(), loss_rates)
         for region, (start, end) in zip(alignments, regions)
     ]
 

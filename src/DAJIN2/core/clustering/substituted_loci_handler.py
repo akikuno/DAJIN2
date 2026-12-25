@@ -4,8 +4,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 
-from scipy.stats import binom
-
+from DAJIN2.core.clustering.homopolymer_error_handler import estimate_loss_rate, is_explained_by_errors
 from DAJIN2.utils.midsv_handler import convert_midsvs_to_sequence, is_n_tag
 
 """
@@ -20,12 +19,9 @@ Mutations supported by more reads than expected from errors are retained, becaus
 """
 
 MIN_PERCENT_OF_SUBSTITUTION = 20
-# Deletions of the same base can also be induced by genome editing
-MAX_RATIO_OF_DELETIONS = 0.05
-MAX_RATIO_OF_DELETIONS_IN_HOMOPOLYMER = 0.15  # When the substitution creates a homopolymer
 MAX_PERCENT_OF_OTHER_ERRORS = 3
 MIN_RATIO_TO_EXPECTED = 2
-MIN_PVALUE_OF_ERRORS = 0.01
+MIN_ERROR_RATE = 0.005  # Rarer alleles are not reported
 MIN_PERCENT_OF_VARIANTS_IN_CONTROL = 10
 NUM_FLANKING_BASES = 5
 
@@ -40,14 +36,41 @@ def get_tag(midsv_tags: list[str], i: int) -> str:
     return tag
 
 
-def get_max_ratio_of_deletions(substitution: str, locus: int, sequence: str) -> float:
-    neighbors = sequence[max(0, locus - 1) : locus] + sequence[locus + 1 : locus + 2]
-    is_homopolymer = substitution[-1] in neighbors.upper()
-    return MAX_RATIO_OF_DELETIONS_IN_HOMOPOLYMER if is_homopolymer else MAX_RATIO_OF_DELETIONS
+def is_loss_of_substituted_base(
+    num_lost: int,
+    num_substituted: int,
+    num_expected: float,
+    substitution: str,
+    locus: int,
+    sequence: str,
+    loss_rates: dict[tuple[str, int], list[float]],
+) -> bool:
+    """
+    Return True when the deletion of the substituted base is explained by sequencing errors.
+
+    `num_expected` is the number of the deletions in the reads without the substitution, estimated from the control.
+    Deletions of the same base can also be induced by genome editing.
+    """
+    if num_lost <= num_expected * MIN_RATIO_TO_EXPECTED:
+        return False
+    base = substitution[-1]
+    start, end = locus, locus + 1
+    while start > 0 and sequence[start - 1].upper() == base:
+        start -= 1
+    while end < len(sequence) and sequence[end].upper() == base:
+        end += 1
+    num_errors = round(num_lost - num_expected)
+    loss_rate = max(MIN_ERROR_RATE, estimate_loss_rate(loss_rates, base, end - start))
+    return is_explained_by_errors(num_errors, num_errors + num_substituted, loss_rate)
 
 
 def find_errors(
-    count: Counter, num_deletions_control: int, coverage_control: int, locus: int, sequence: str
+    count: Counter,
+    rate_deletions_control: float,
+    locus: int,
+    sequence: str,
+    error_rates: dict[str, float],
+    loss_rates: dict[tuple[str, int], list[float]],
 ) -> dict[str, str]:
     """Return {tag: substitution} for the tags regarded as sequencing errors in the reads with the substitution."""
     coverage = sum(count.values())
@@ -60,21 +83,30 @@ def find_errors(
 
     errors = set()
     # Reads without the substitution are expected to have deletions as frequently as the control
-    num_others = coverage - count["-"] - count[substitution]
-    num_expected = num_others * num_deletions_control / max(1, coverage_control)
-    is_minor = count["-"] < count[substitution] * get_max_ratio_of_deletions(substitution, locus, sequence)
-    if is_minor and count["-"] > num_expected * MIN_RATIO_TO_EXPECTED:
+    num_expected = (coverage - count["-"] - count[substitution]) * rate_deletions_control
+    if is_loss_of_substituted_base(
+        count["-"], count[substitution], num_expected, substitution, locus, sequence, loss_rates
+    ):
         errors.add("-")
 
     # Other bases are derived from the reads with the substitution when most of the reads have it
     others = [tag for tag in substitutions if tag != substitution] if count[substitution] > coverage / 2 else []
+    for tag in others:
+        error_rate = max(MIN_ERROR_RATE, error_rates.get(f"*{substitution[-1]}{tag[-1]}", 0) * MIN_RATIO_TO_EXPECTED)
+        if is_explained_by_errors(count[tag], count[tag] + count[substitution], error_rate):
+            errors.add(tag)
     insertions = [tag for tag in count if tag.startswith("+") and tag.endswith(f"|{substitution}")]
-    errors |= {tag for tag in others + insertions if count[tag] / coverage * 100 < MAX_PERCENT_OF_OTHER_ERRORS}
+    errors |= {tag for tag in insertions if count[tag] / coverage * 100 < MAX_PERCENT_OF_OTHER_ERRORS}
     return dict.fromkeys(errors, substitution)
 
 
 def extract_errors_at_substitutions(
-    reads: list[dict], mutation_loci: list[set[str]], count_control: dict[str, list[int]], sequence: str
+    reads: list[dict],
+    mutation_loci: list[set[str]],
+    count_control: dict[str, list[int]],
+    sequence: str,
+    error_rates: dict[str, float],
+    loss_rates: dict[tuple[str, int], list[float]],
 ) -> dict[int, dict[str, str]]:
     counts = {i: Counter() for i, mutations in enumerate(mutation_loci) if "*" in mutations}
     for read in reads:
@@ -86,7 +118,8 @@ def extract_errors_at_substitutions(
     errors = {}
     for i, count in counts.items():
         coverage_control = sum(count_control[mutation][i] for mutation in ("=", "+", "-", "*"))
-        errors[i] = find_errors(count, count_control["-"][i], coverage_control, i, sequence)
+        rate_deletions_control = count_control["-"][i] / max(1, coverage_control)
+        errors[i] = find_errors(count, rate_deletions_control, i, sequence, error_rates, loss_rates)
     return {i: tags for i, tags in errors.items() if tags}
 
 
@@ -120,29 +153,25 @@ def create_tags_with_single_error(tags: list[str]) -> dict[str, list[str]]:
     return variants
 
 
-def is_loss_of_substituted_base(
-    num_lost: int,
-    num_substituted: int,
-    num_others: int,
-    substitution: str,
-    locus: int,
-    sequence: str,
-    count_control: dict[str, list[int]],
-) -> bool:
-    """Reads without the substitution are expected to lose a base of the homopolymer as frequently as the control."""
+def calc_loss_rate_of_homopolymer(locus: int, sequence: str, count_control: dict[str, list[int]]) -> float:
+    """Return how frequently the control loses a base of the homopolymer that contains the locus."""
     start, end = locus, locus + 1
     while start > 0 and sequence[start - 1] == sequence[locus]:
         start -= 1
     while end < len(sequence) and sequence[end] == sequence[locus]:
         end += 1
     coverage_control = sum(count_control[mutation][locus] for mutation in ("=", "+", "-", "*"))
-    num_expected = num_others * sum(count_control["-"][start:end]) / max(1, coverage_control)
-    max_ratio = get_max_ratio_of_deletions(substitution, locus, sequence)
-    return num_expected * MIN_RATIO_TO_EXPECTED < num_lost < num_substituted * max_ratio
+    return sum(count_control["-"][start:end]) / max(1, coverage_control)
 
 
 def find_realignments(
-    counts: Counter, substitution: str, ratio: float, locus: int, count_control: dict[str, list[int]], sequence: str
+    counts: Counter,
+    substitution: str,
+    ratio: float,
+    locus: int,
+    count_control: dict[str, list[int]],
+    sequence: str,
+    loss_rates: dict[tuple[str, int], list[float]],
 ) -> dict[str, list[str]]:
     """Return {sequence around the substitution: MIDSV tags that contain the substitution}."""
     start, end = locus - NUM_FLANKING_BASES, locus + NUM_FLANKING_BASES + 1
@@ -164,8 +193,9 @@ def find_realignments(
 
     num_substituted = round(num_reads * ratio)
     num_others = num_reads - num_substituted - counts[lost]
+    num_expected = num_others * calc_loss_rate_of_homopolymer(locus, sequence, count_control)
     if is_loss_of_substituted_base(
-        counts[lost], num_substituted, num_others, substitution, locus, sequence, count_control
+        counts[lost], num_substituted, num_expected, substitution, locus, sequence, loss_rates
     ):
         realignments[lost] = tags_major
     return realignments
@@ -180,7 +210,11 @@ def extract_aligned_sequence(midsv_tags: list[str], locus: int, sequence: str) -
 
 
 def realign_around_substitutions(
-    reads: list[dict], mutation_loci: list[set[str]], count_control: dict[str, list[int]], sequence: str
+    reads: list[dict],
+    mutation_loci: list[set[str]],
+    count_control: dict[str, list[int]],
+    sequence: str,
+    loss_rates: dict[tuple[str, int], list[float]],
 ) -> list[dict]:
     """
     Align the reads that have a major substitution and another error next to it.
@@ -209,7 +243,9 @@ def realign_around_substitutions(
     for locus, (substitution, ratio) in substitutions.items():
         del counts[locus][""]
         if counts[locus]:
-            realignments[locus] = find_realignments(counts[locus], substitution, ratio, locus, count_control, sequence)
+            realignments[locus] = find_realignments(
+                counts[locus], substitution, ratio, locus, count_control, sequence, loss_rates
+            )
 
     realigned = []
     for read in reads:
@@ -278,9 +314,9 @@ def restore_reversions(reads: list[dict], mutation_loci: list[set[str]], error_r
 
     reversions = set()
     for i, substitution in substitutions.items():
-        rate = min(1, error_rates.get(f"*{substitution[2]}{substitution[1]}", 0) * MIN_RATIO_TO_EXPECTED)
+        error_rate = error_rates.get(f"*{substitution[2]}{substitution[1]}", 0) * MIN_RATIO_TO_EXPECTED
         num_reads = num_original[i] + num_substituted[i]
-        if num_original[i] and binom.sf(num_original[i] - 1, num_reads, rate) > MIN_PVALUE_OF_ERRORS:
+        if num_original[i] and is_explained_by_errors(num_original[i], num_reads, error_rate):
             reversions.add(i)
 
     restored = []

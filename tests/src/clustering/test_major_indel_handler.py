@@ -4,13 +4,14 @@ from collections import Counter
 
 from DAJIN2.core.clustering.major_indel_handler import (
     correct_errors_around_major_mutations,
-    differs_in_homopolymer,
     extract_regions,
+    find_misread_homopolymer,
     find_replacements,
 )
 
 CONTROL = "GATCAGGCTAAGCTTACGTCAGTACCGGATACTGACTGCA"
 LENGTH = len(CONTROL)
+LOSS_RATES = {(base, length): [0.1] * 10 for base in "ACGT" for length in (3, 4)}
 COUNT_CONTROL = {"=": [100] * LENGTH, "+": [0] * LENGTH, "-": [0] * LENGTH, "*": [0] * LENGTH}
 
 
@@ -29,7 +30,7 @@ def _reads(*patterns: tuple[int, dict[int, str]]) -> list[dict]:
 
 
 def correct_errors(reads: list[dict]) -> list[dict]:
-    return correct_errors_around_major_mutations(reads, extract_regions(reads, COUNT_CONTROL), CONTROL)
+    return correct_errors_around_major_mutations(reads, extract_regions(reads, COUNT_CONTROL), CONTROL, LOSS_RATES)
 
 
 def test_regions_are_limited_to_indels_shared_by_many_reads():
@@ -80,23 +81,30 @@ def test_reads_without_major_indels_are_returned_as_they_are():
 
 
 def test_lengths_of_homopolymers():
-    assert differs_in_homopolymer("GATTTC", "GATTTTC")
-    assert differs_in_homopolymer("GATTTTC", "GATTTC")
-    assert not differs_in_homopolymer("GATTC", "GATC")  # TT is not derived from a homopolymer of three or more bases
-    assert not differs_in_homopolymer("GATTC", "GATTTTC")
-    assert not differs_in_homopolymer("GACTTTC", "GATTTTC")
+    assert find_misread_homopolymer("GATTTC", "GATTTTC") == ("T", 4)
+    assert find_misread_homopolymer("GATTTTC", "GATTTC") == ("T", 3)
+    assert find_misread_homopolymer("GATTC", "GATC") is None  # TT is not derived from three or more bases
+    assert find_misread_homopolymer("GATTC", "GATTTTC") is None
+    assert find_misread_homopolymer("GACTTTC", "GATTTTC") is None
+
+
+def test_frequent_changes_in_homopolymers_are_kept_when_they_are_rare_in_the_control():
+    counts = Counter({"GATTTTCA": 500, "GATTTCA": 60})
+    assert find_replacements(counts, "GACA", LOSS_RATES) == {"GATTTCA": "GATTTTCA"}
+    loss_rates = {("T", 4): [0.03] * 10}
+    assert find_replacements(counts, "GACA", loss_rates) == {}
 
 
 def test_replacements_depend_on_the_frequency_and_the_distance():
     counts = Counter({"GATTTTCA": 500, "GATTTCA": 60, "GATTTTGA": 60, "GATTTTTA": 10, "GATGGGGA": 1, "GATTTCC": 1})
-    replacements = find_replacements(counts, "GACA")
+    replacements = find_replacements(counts, "GACA", LOSS_RATES)
     # The shorter homopolymer is an error even if it is frequent, and is not used as a destination
     assert replacements == {"GATTTCA": "GATTTTCA", "GATTTTTA": "GATTTTCA", "GATTTCC": "GATTTTCA"}
 
 
 def test_sequences_equally_similar_to_two_alleles_are_kept():
     counts = Counter({"GACA": 100, "GATA": 100, "GAGA": 1})
-    assert find_replacements(counts, "GAAA") == {}
+    assert find_replacements(counts, "GAAA", LOSS_RATES) == {}
 
 
 def test_sequences_that_share_a_supported_mutation_are_kept():
@@ -104,9 +112,9 @@ def test_sequences_that_share_a_supported_mutation_are_kept():
     major, minor = "GACATCAGCTGA", "GACATGAGCTGA"
     errors = [minor[:i] + "T" + minor[i + 1 :] for i in (0, 1, 2, 8, 11)]
     counts = Counter({major: 900} | dict.fromkeys(errors, 18))
-    assert find_replacements(counts, "GACA") == {}
+    assert find_replacements(counts, "GACA", LOSS_RATES) == {}
     counts = Counter({major: 900} | dict.fromkeys(errors, 2))
-    assert find_replacements(counts, "GACA") == dict.fromkeys(errors, major)
+    assert find_replacements(counts, "GACA", LOSS_RATES) == dict.fromkeys(errors, major)
 
 
 def test_minor_alleles_with_diverse_errors_are_kept():

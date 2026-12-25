@@ -76,12 +76,17 @@ def extract_mutation_loci(
     error_ratios = None
     if not is_consensus:
         # Large mutations are not counted, because diverse large deletions increase the deletions in wide regions
-        small_mutations_sample = normalize_indels(
-            count_small_mutations(fileio.read_jsonl(path_midsv_sample), sequence)
+        count_sample = count_small_mutations(fileio.read_jsonl(path_midsv_sample), sequence)
+        small_mutations_sample = normalize_indels(count_sample)
+        coverages_sample, coverages_control = (
+            np.sum([count[mut] for mut in ("=", "+", "-", "*")], axis=0)
+            for count in (count_sample, indels_count_control)
         )
-        coverage_control = np.median(np.sum([indels_count_control[mut] for mut in ("=", "+", "-", "*")], axis=0))
         error_ratios = calc_error_ratios(
-            small_mutations_sample, fileio.load_pickle(path_indels_normalized_control), coverage_control
+            small_mutations_sample,
+            fileio.load_pickle(path_indels_normalized_control),
+            coverages_sample,
+            coverages_control,
         )
         for mut in ("*", "+", "-"):
             evident_loci = extract_evident_loci(

@@ -114,14 +114,16 @@ def test_calc_percents_of_reads_with_mutation():
     reads_control = [_to_midsv(s) for s in [control] * 9 + [homopolymer]]
     # Fragments without the loci are not included in the denominators
     reads_control += [_to_midsv(control[300:])] * 10
-    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(sequences, control, sample, reads_control)
+    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
+        sequences, control, dict.fromkeys(sequences, 1), sample, reads_control
+    )
     assert percents == {2: (30.0, 10.0), 3: (30.0, 0.0), 4: (30.0, 10.0)}
 
 
 def test_calc_percents_of_reads_with_mutation_when_no_read_has_the_consensus():
     deletion, mixture = CONTROL[:200] + CONTROL[205:], CONTROL[:200] + "GG" + CONTROL[205:]
     percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
-        {1: mixture}, CONTROL, [_to_midsv(deletion)] * 5, [_to_midsv(CONTROL)] * 5
+        {1: mixture}, CONTROL, {1: 5}, [_to_midsv(deletion)] * 5, [_to_midsv(CONTROL)] * 5
     )
     assert percents == {1: (0.0, 0.0)}
 
@@ -144,7 +146,9 @@ def test_reads_with_the_original_sequence_are_not_counted_as_mutated():
     allele, control = CONTROL[:200] + mutated + CONTROL[200:], CONTROL[:200] + original + CONTROL[200:]
     decoy = mutated + CONTROL[200:214]
     reads = [_to_midsv(control + CONTROL[180:200] + decoy)] * 9 + [_to_midsv(allele)]
-    percents = reliability_evaluator.calc_percents_of_reads_with_mutation({1: allele}, control, reads, reads[:9])
+    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
+        {1: allele}, control, {1: 1}, reads, reads[:9]
+    )
     assert percents == {1: (10.0, 0.0)}
 
 
@@ -161,3 +165,34 @@ def test_unknown_bases_are_not_evidence_of_chimeras():
     first, second = (chimera[:i] + ("A" if chimera[i] == "T" else "T") + chimera[i + 1 :] for i in (227, 186))
     sequences = {1: first, 2: second, 3: chimera}
     assert reliability_evaluator.find_parents_of_chimeras(sequences, read_numbers) == {}
+
+
+def test_reads_of_other_mutant_alleles_are_included_in_the_denominators():
+    """In a homozygous sample, no read has the original sequence."""
+    major = CONTROL[:200] + "GATTAC" + CONTROL[200:]
+    error = CONTROL[:200] + "GATAC" + CONTROL[200:]
+    sample = [_to_midsv(major)] * 95 + [_to_midsv(error)] * 5
+    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
+        {1: major, 2: error}, CONTROL, {1: 95, 2: 5}, sample, [_to_midsv(CONTROL)] * 10
+    )
+    assert percents == {1: (95.0, 0.0), 2: (5.0, 0.0)}
+
+
+def test_mutations_shared_with_a_more_abundant_allele_are_not_used():
+    major = CONTROL[:100] + "GATTAC" + CONTROL[100:]
+    minor = major[:300] + major[301:]
+    control_with_error = CONTROL[:294] + CONTROL[295:]
+    sample = [_to_midsv(major)] * 95 + [_to_midsv(minor)] * 5
+    reads_control = [_to_midsv(CONTROL)] * 96 + [_to_midsv(control_with_error)] * 4
+    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
+        {1: major, 2: minor}, CONTROL, {1: 95, 2: 5}, sample, reads_control
+    )
+    assert percents == {1: (100.0, 0.0), 2: (5.0, 4.0)}
+
+
+@pytest.mark.parametrize("num_parent, expected", [(10, {3: (1, 2)}), (9, {})])
+def test_parents_of_chimeras_are_twice_as_abundant(num_parent, expected):
+    left, right = CONTROL[:100] + "GATTACA" + CONTROL[100:], CONTROL[:300] + "CCTTGGA" + CONTROL[300:]
+    sequences = {1: left, 2: right, 3: left[:307] + "CCTTGGA" + left[307:]}
+    parents = reliability_evaluator.find_parents_of_chimeras(sequences, {1: 20, 2: num_parent, 3: 5})
+    assert parents == expected

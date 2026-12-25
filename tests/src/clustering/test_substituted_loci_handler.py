@@ -11,6 +11,9 @@ from DAJIN2.core.clustering.substituted_loci_handler import (
 )
 
 MUTATION_LOCI = [set(), {"*"}, set(), set()]
+ERROR_RATES = {"*GC": 0.005, "*GT": 0.005}
+# The rate of the loss of a base depends on the length of the homopolymer
+LOSS_RATES = {(base, length): [0.03 * length - 0.02] * 10 for base in "ACGT" for length in (1, 2, 3)}
 
 
 def create_reads(counts: dict[str, int]) -> list[dict]:
@@ -22,7 +25,7 @@ def restore(counts: dict[str, int], num_deletions_control: int = 1, sequence: st
     count_control = {"=": [100] * 4, "+": [0] * 4, "-": [num_deletions_control] * 4, "*": [0] * 4}
     reads = create_reads(counts)
     restored = restore_substitutions(
-        reads, extract_errors_at_substitutions(reads, MUTATION_LOCI, count_control, sequence)
+        reads, extract_errors_at_substitutions(reads, MUTATION_LOCI, count_control, sequence, ERROR_RATES, LOSS_RATES)
     )
     assert reads == create_reads(counts)
     assert [read["QNAME"] for read in restored] == [read["QNAME"] for read in reads]
@@ -39,6 +42,8 @@ def restore(counts: dict[str, int], num_deletions_control: int = 1, sequence: st
     [
         # All the reads have the substitution, and some of them have errors at the base
         ({"*TG": 180, "-T": 12, "*TC": 3, "+A|*TG": 3, "=T": 2}, {"-T", "*TC", "+A|*TG"}),
+        # The third base is too frequent
+        ({"*TG": 180, "*TC": 20}, set()),
         # Half of the reads have the substitution
         ({"*TG": 90, "-T": 10, "*TC": 3, "=T": 97}, {"-T"}),
         # Reads with the same base as the control can be derived from the control allele
@@ -60,24 +65,23 @@ def test_errors_at_substituted_bases_are_restored(counts, expected):
 
 
 def test_deletions_as_frequent_as_in_the_control_are_not_restored():
-    # The substitution breaks a homopolymer, in which bases are frequently lost
-    counts = {"*TG": 100, "-T": 13, "=T": 87}
-    assert restore(counts, num_deletions_control=1) == {"-T"}
+    counts = {"*TG": 100, "-T": 8, "=T": 92}
+    assert restore(counts, num_deletions_control=0) == {"-T"}
     assert restore(counts, num_deletions_control=10) == set()
 
 
-def test_deletions_are_restored_more_strictly_unless_the_substitution_creates_a_homopolymer():
-    counts = {"*TG": 180, "-T": 20}
+def test_deletions_are_restored_according_to_the_length_of_the_homopolymer():
+    counts = {"*TG": 185, "-T": 15}
     assert restore(counts, sequence="GTCA") == {"-T"}
     assert restore(counts, sequence="ATCA") == set()
-    assert restore({"*TG": 192, "-T": 8}, sequence="ATCA") == {"-T"}
+    assert restore({"*TG": 197, "-T": 3}, sequence="ATCA") == {"-T"}
 
 
 def test_longer_deletions_are_not_restored():
     reads = [{"MIDSV": "=G,*TG,=C,=A"}] * 90 + [{"MIDSV": "=G,-T,-C,=A"}] * 10
     count_control = {"=": [100] * 4, "+": [0] * 4, "-": [0] * 4, "*": [0] * 4}
 
-    assert extract_errors_at_substitutions(reads, MUTATION_LOCI, count_control, "GTCA") == {}
+    assert extract_errors_at_substitutions(reads, MUTATION_LOCI, count_control, "GTCA", ERROR_RATES, LOSS_RATES) == {}
     assert restore_substitutions(reads, {}) == reads
 
 
@@ -143,12 +147,12 @@ def test_realign_around_substitutions(tags_control, substitution, tags_error, ex
         midsvs = [_join(*substitution)] * num_substituted
         midsvs += [_join(*tags_control)] * num_control + [_join(*tags_error)] * num_errors
         reads = [{"MIDSV": midsv} for midsv in midsvs]
-        realigned = realign_around_substitutions(reads, mutation_loci, count_control, sequence)
+        realigned = realign_around_substitutions(reads, mutation_loci, count_control, sequence, LOSS_RATES)
         assert [read["MIDSV"] for read in reads] == midsvs
         assert [read["MIDSV"] for read in realigned[:-num_errors]] == midsvs[:-num_errors]
         return {read["MIDSV"] for read in realigned[-num_errors:]}
 
-    assert realign(980, 20, 0) == {_join(*expected)}
+    assert realign(985, 15, 0) == {_join(*expected)}
     # Frequent sequences can be a minor allele, except for the loss of the substituted base
     if expected != substitution:
         assert realign(900, 100, 0) == {_join(*tags_error)}

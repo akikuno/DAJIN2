@@ -14,6 +14,7 @@ from DAJIN2.utils import fileio, midsv_handler
 
 MIN_LARGE_MUTATION = 50
 NUM_PSEUDO_ERRORS = 20
+MIN_RATIO_OF_COVERAGE = 0.1
 
 
 MUTATION_TYPES = ("=", "+", "-", "*")
@@ -74,7 +75,10 @@ def normalize_indels(count: dict[str, list[int]]) -> dict[str, np.array]:
 
 
 def calc_error_ratios(
-    indels_sample: dict[str, np.array], indels_control: dict[str, np.array], coverage_control: float
+    indels_sample: dict[str, np.array],
+    indels_control: dict[str, np.array],
+    coverages_sample: np.array,
+    coverages_control: np.array,
 ) -> dict[str, float]:
     """
     Estimate how many times more frequent sequencing errors are in the sample than in the control.
@@ -82,14 +86,21 @@ def calc_error_ratios(
     The quality of reads differs between sequencing runs. Most loci do not have mutations, so that the errors are
     summed up at the loci other than the quarter with the most mutations. The same loci are used for both.
     The same number of pseudo errors is added to both, because the ratio is unreliable when the control has few errors.
+    Loci that few reads of the sample cover, such as those inside a large deletion, are not used.
     A ratio less than 1 is regarded as 1.
     """
+    coverages_sample = np.asarray(coverages_sample)
+    is_covered = coverages_sample >= max(1, coverages_sample.max(initial=0) * MIN_RATIO_OF_COVERAGE)
+    if not is_covered.any():
+        return {"+": 1.0, "-": 1.0, "*": 1.0}
+    pseudo_errors = NUM_PSEUDO_ERRORS / max(1, np.median(coverages_control)) * 100  # The values are percentages
     ratios = {}
     for mut in ("+", "-", "*"):
-        errors_sample, errors_control = (np.asarray(x[mut], dtype=float) for x in (indels_sample, indels_control))
+        errors_sample, errors_control = (
+            np.asarray(x[mut], dtype=float)[is_covered] for x in (indels_sample, indels_control)
+        )
         loci = np.argsort(errors_sample + errors_control, kind="stable")
         loci = loci[: len(loci) - len(loci) // 4]
-        pseudo_errors = NUM_PSEUDO_ERRORS / max(1, coverage_control) * 100  # The values are percentages
         ratio = (errors_sample[loci].sum() + pseudo_errors) / (errors_control[loci].sum() + pseudo_errors)
         ratios[mut] = max(1.0, float(ratio))
     return ratios
