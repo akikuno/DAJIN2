@@ -6,6 +6,8 @@ from itertools import groupby, islice
 
 from DAJIN2.core.clustering.kmer_generator import generate_mutation_kmers
 
+MIN_PERCENT_IN_KNOCKIN = 20
+
 
 def call_count(midsv_tags: Iterator[list[str]], num_reads: int = 1000) -> list[dict[str, int]]:
     """Count tags at each position. Reads are processed in chunks to avoid holding the tags of all reads."""
@@ -36,6 +38,33 @@ def subtract_percentage(
     ]
 
 
+def discard_unreliable_mutations_in_knockin(
+    percent_sample: list[dict[str, float]], knockin_loci: set[int]
+) -> list[dict[str, float]]:
+    """
+    Discard mutations at knock-in loci that are too rare or too common to divide reads reliably.
+
+    The control does not have the knock-in sequence, so that sequencing errors cannot be estimated from it.
+    Errors, including the loss of a mutation that all the reads have, can exceed 10% of the reads at a locus.
+    """
+    percent_reliable = []
+    for i, percents in enumerate(percent_sample):
+        if i not in knockin_loci:
+            percent_reliable.append(percents)
+            continue
+        percent_by_mutation = Counter()
+        for kmer, percent in percents.items():
+            percent_by_mutation[kmer.split(",")[1]] += percent
+        percent_reliable.append(
+            {
+                kmer: percent
+                for kmer, percent in percents.items()
+                if MIN_PERCENT_IN_KNOCKIN <= percent_by_mutation[kmer.split(",")[1]] <= 100 - MIN_PERCENT_IN_KNOCKIN
+            }
+        )
+    return percent_reliable
+
+
 def discard_common_error(percent_subtraction: list[dict[str, float]], threshold: float = 0.5) -> list[dict]:
     return [{k: v for k, v in samp.items() if v > threshold} for samp in percent_subtraction]
 
@@ -59,8 +88,8 @@ def discard_matches_and_ns(percent_discarded: list[dict[str, float]]) -> list[di
         for mutation, percent in mutation_percent.items():
             # Extract the center part of the mutation string
             mutation_center = mutation.split(",")[1]
-            # Skip mutations that start with '='
-            if mutation_center.startswith("="):
+            # Skip matches, which are described as '=', or as '@' when they are not candidates of mutations
+            if mutation_center.startswith(("=", "@")):
                 continue
             # Add to the filtered dictionary if it passed the conditions
             filtered_dict[mutation] = percent
@@ -142,6 +171,7 @@ def make_score(
     counts_control = call_count(midsv_tags_control)
     percent_sample = call_percent(counts_sample)
     percent_control = call_percent(counts_control)
+    percent_sample = discard_unreliable_mutations_in_knockin(percent_sample, knockin_loci)
     percent_subtraction = subtract_percentage(percent_sample, percent_control, knockin_loci)
     percent_discarded = discard_common_error(percent_subtraction, 0.5)
     percent_discarded = discard_substitution_errors(percent_discarded, substitution_errors, knockin_loci)

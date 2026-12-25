@@ -506,6 +506,8 @@ The table shows the approximate percentage of an allele with a single-base subst
 
 These are theoretical values. The actual limit can be higher, because mutations are also examined for strand bias and errors in homopolymers, and reads are clustered afterwards. **The absence of an allele in the report does not mean that the allele is absent from the sample.** To detect minor alleles, increase the numbers of reads of both the sample and the control.  
 
+Inside a knock-in sequence, sequencing errors cannot be estimated because the control does not have the sequence. Reads of a knock-in allele are therefore divided only by mutations that 20-80% of them have. Less frequent mutations inside the knock-in sequence are not reported as separate alleles, so check them in the BAM files.  
+
 ## 3. BAM and VCF
 
 The BAM and VCF directories contain BAM and VCF files classified by allele.  

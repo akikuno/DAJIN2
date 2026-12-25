@@ -58,6 +58,9 @@ def build_cases(rng: random.Random) -> dict[str, Case]:
         "large_insertion": mix({"insertion400": (control[:1204] + random_sequence(rng, 400) + control[1204:], 50)}),
         "inversion": mix({"inversion600": (control[:900] + revcomp(control[900:1500]) + control[1500:], 50)}),
         "flox": mix({"flox": (flox, 50), "left_loxp": (left_loxp, 20)}, {"flox": flox}),
+        "flox_with_substitution": mix(
+            {"flox": (flox, 40), "flox_substitution": (substitute(flox, [1203]), 30)}, {"flox": flox}
+        ),
         "known_substitution": mix(
             {"target": (substitute(control, [1203]), 50)}, {"target": substitute(control, [1203])}
         ),
