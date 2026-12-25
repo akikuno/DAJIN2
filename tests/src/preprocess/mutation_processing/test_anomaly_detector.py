@@ -11,6 +11,7 @@ from DAJIN2.core.preprocess.mutation_processing.anomaly_detector import (
     cosine_distance,
     detect_anomalies,
     extract_anomal_loci,
+    extract_evident_loci,
     is_dissimilar_loci,
 )
 
@@ -305,3 +306,19 @@ def test_detect_anomalies_when_control_has_no_errors(percentage):
     values_sample[500] = percentage
 
     assert detect_anomalies(values_sample, values_control, threshold=0.1) == {500}
+
+
+@pytest.mark.parametrize(
+    "sample, control, min_excess, expected",
+    [
+        (6.4, 0.9, 3, {0}),
+        (3.0, 0.0, 3, {0}),
+        (2.9, 0.0, 3, set()),
+        (12.4, 9.2, 3, set()),  # Frequent errors in the control
+        (70.0, 2.2, 10, {0}),
+        (6.4, 0.9, 10, set()),
+        (0.9, 6.4, 3, set()),
+    ],
+)
+def test_extract_evident_loci(sample, control, min_excess, expected):
+    assert extract_evident_loci([sample], [control], min_excess) == expected

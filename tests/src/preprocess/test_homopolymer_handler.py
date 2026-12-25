@@ -208,9 +208,9 @@ class TestExtractSequenceErrorsInHomopolymerLoci:
         }
 
         indels_control = {
-            "+": np.array([0, 0, 0, 0, 5, 10, 15, 20]),
-            "-": np.array([0, 0, 0, 0, 8, 12, 16, 20]),
-            "*": np.array([0, 0, 0, 0, 2, 4, 6, 8]),
+            "+": np.array([0, 0, 0, 0, 25, 30, 35, 40]),
+            "-": np.array([0, 0, 0, 0, 15, 20, 25, 30]),
+            "*": np.array([0, 0, 0, 0, 5, 10, 15, 20]),
         }
 
         anomal_loci = {"+": {4, 5, 6, 7}, "-": {4, 5, 6, 7}, "*": {4, 5, 6, 7}}
@@ -240,9 +240,9 @@ class TestExtractSequenceErrorsInHomopolymerLoci:
         }
 
         indels_control = {
-            "+": np.array([5, 10, 15, 20, 2, 4, 6, 8]),
-            "-": np.array([8, 12, 16, 20, 3, 6, 9, 12]),
-            "*": np.array([2, 4, 6, 8, 1, 3, 5, 7]),
+            "+": np.array([25, 30, 35, 40, 5, 10, 15, 20]),
+            "-": np.array([15, 20, 25, 30, 8, 13, 18, 23]),
+            "*": np.array([5, 10, 15, 20, 3, 8, 13, 18]),
         }
 
         anomal_loci = {"+": set(), "-": set(), "*": set()}
@@ -265,3 +265,14 @@ class TestExtractSequenceErrorsInHomopolymerLoci:
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+def test_evident_insertion_next_to_homopolymer_is_not_an_error():
+    sequence = "ACGTACTTTTCACGT"
+    control = {mut: np.full(len(sequence), 0.5) for mut in "+-*"}
+    sample = {mut: np.full(len(sequence), 0.5) for mut in "+-*"}
+    control["+"][6], sample["+"][6] = 2.2, 70.0
+    control["-"][6], sample["-"][6] = 9.0, 13.0
+    errors = extract_sequence_errors_in_homopolymer_loci(sequence, sample, control, {mut: {6} for mut in "+-*"})
+    assert 6 not in errors["+"]
+    assert 6 in errors["-"]

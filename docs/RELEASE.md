@@ -39,6 +39,9 @@
 - Reduce false alleles caused by sequencing errors. Mutations are now reported only when their excess over the control cannot be explained by chance (one-sided Fisher's exact test, 0.05 / allele length for each type of mutation).
   Substitutions are evaluated for each base, so an error such as T>C is no longer reported together with a true T>G at the same position.
 
+- Fix substitutions of about 5% that were missed in some samples, and insertions next to a homopolymer that were discarded as sequencing errors even when most reads had them.
+  In simulated samples with a 5% substitution (1,000 reads), the substitution was detected in 20 of 20 samples, compared with 8 of 20 in v0.9.5.
+
 - Do not describe unknown bases (`N`) inside an allele as mutations in VCF files.
 
 - Fix batch mode waiting forever, or finishing without an error, when a process is killed (e.g. due to insufficient memory).

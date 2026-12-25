@@ -12,7 +12,7 @@ from DAJIN2.core.preprocess.error_correction.substitution_error_handler import (
     extract_loci_without_reliable_substitutions,
     extract_substitution_errors,
 )
-from DAJIN2.core.preprocess.mutation_processing.anomaly_detector import extract_anomal_loci
+from DAJIN2.core.preprocess.mutation_processing.anomaly_detector import extract_anomal_loci, extract_evident_loci
 from DAJIN2.core.preprocess.mutation_processing.indel_counter import minimize_mutation_counts, summarize_indels
 from DAJIN2.core.preprocess.mutation_processing.indel_merger import (
     add_knockin_loci,
@@ -28,6 +28,8 @@ To suppress the following warnings from `scipy.wilcoxon`:
 UserWarning: Exact p-value calculation does not work if there are zeros.
 """
 config.set_warnings_ignore()
+
+MIN_EXCESS_OF_SUBSTITUTIONS = 3  # %
 
 
 def extract_mutation_loci(
@@ -59,6 +61,12 @@ def extract_mutation_loci(
     anomal_loci: dict[str, set[int]] = extract_anomal_loci(
         indels_normalized_sample, indels_normalized_control, thresholds, is_consensus
     )
+
+    if not is_consensus:
+        # Insertions and deletions are not added, because they are frequent around the junctions of structural variants
+        anomal_loci["*"] = anomal_loci["*"] | extract_evident_loci(
+            indels_normalized_sample["*"], indels_normalized_control["*"], MIN_EXCESS_OF_SUBSTITUTIONS
+        )
 
     # Discard loci whose difference from the control can be explained by chance
     indels_count_sample = fileio.load_pickle(path_indels_count_sample)

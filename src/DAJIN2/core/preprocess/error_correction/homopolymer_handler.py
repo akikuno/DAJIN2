@@ -5,6 +5,10 @@ import re
 import numpy as np
 from numpy.linalg import norm
 
+from DAJIN2.core.preprocess.mutation_processing.anomaly_detector import extract_evident_loci
+
+MIN_EXCESS_IN_HOMOPOLYMER = 10  # %
+
 
 def get_repeat_regions(sequence: str, loci: set[int]) -> list[tuple[int, int]]:
     """
@@ -64,6 +68,9 @@ def extract_sequence_errors_in_homopolymer_loci(
             if cos_sim > 0.8:
                 sequence_errors.update(range(start, end + 1))
 
-        sequence_errors_in_homopolymer[mut] = sequence_errors
+        # The cosine similarity does not consider the amount of mutations
+        sequence_errors_in_homopolymer[mut] = sequence_errors - extract_evident_loci(
+            indels_normalized_sample[mut], indels_normalized_control[mut], MIN_EXCESS_IN_HOMOPOLYMER
+        )
 
     return sequence_errors_in_homopolymer
