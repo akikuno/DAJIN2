@@ -174,7 +174,7 @@ def export_to_bam(TEMPDIR, NAME, genome_coordinates, THREADS, RESULT_SAMPLE=None
     sam_records = [discard_cs_tag(record) for record in fileio.read_sam(path_sam_input)]
     sam_updated = update_genome_coordinates(sam_records, genome_coordinates)
 
-    rng = random.Random()
+    rng = random.Random(1)  # The same reads are displayed whenever the analysis is repeated
     max_reads_igvjs = 100
 
     # Output SAM and BAM

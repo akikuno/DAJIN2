@@ -56,6 +56,8 @@
 
 ## 🔧 Maintenance
 
+- Display the same reads in the HTML/IGV reports whenever the analysis is repeated.
+
 - Verify SSL certificates when genome information is downloaded, and escape allele and sample names embedded in the scripts of reports.
 
 - Add a benchmark that compares the results with simulated alleles of known sequences and percentages (`tests/simulation`).
