@@ -163,3 +163,49 @@ def test_append_inversion_allele(midsv_sv_allele, midsv_consensus, expected):
 )
 def test_embed_mutations_to_html(highlight_sv_allele, expected):
     assert html_builder.embed_mutations_to_html(highlight_sv_allele) == expected
+
+
+###############################################################################
+# Inserted sequences
+###############################################################################
+
+LOXP = "ATAACTTCGTATAATGTATGCTATACGAAGTTAT"
+LEFT, RIGHT = "GCTAGGCATCCAGTACCGTA", "CCGTTAGCAAGTCGGATCTG"
+
+
+def _get_sequence_in_html(output: str) -> str:
+    return output.split("<p class='p_seq'>")[1].split("</p>")[0]
+
+
+def test_inserted_sequences_of_designed_alleles_are_underlined():
+    allele = LEFT + LOXP + RIGHT
+    tags = ["=" + base for base in allele]
+    tags[25] = "*TG"
+    output = html_builder.to_html(["=" + base for base in allele], tags, "flox", False, "", LEFT + RIGHT)
+    expected = f"{LEFT}<span class='InsRegion'>{LOXP[:5]}<span class='Sub'>G</span>{LOXP[6:]}</span>{RIGHT}"
+    assert _get_sequence_in_html(output) == expected
+
+
+def test_short_insertions_and_substitutions_of_designed_alleles_are_not_underlined():
+    allele = LEFT[:5] + "T" + LEFT[6:] + "GAT" + RIGHT
+    tags = ["=" + base for base in allele]
+    assert _get_sequence_in_html(html_builder.to_html(tags, tags, "target", False, "", LEFT + RIGHT)) == allele
+
+
+@pytest.mark.parametrize(
+    "inserted, expected",
+    [
+        (LOXP, LOXP),
+        (LOXP[:5] + "G" + LOXP[6:], f"{LOXP[:5]}<span class='Sub'>G</span>{LOXP[6:]}"),
+        (LOXP[:8] + LOXP[9:], f"{LOXP[:8]}<span class='Del'>{LOXP[8]}</span>{LOXP[9:]}"),
+        (LOXP + "GG", f"{LOXP}<span class='Ins'>GG</span>"),
+    ],
+)
+def test_mutations_in_predicted_insertions_are_shown(inserted, expected):
+    def to_tags(sequence: str) -> list[str]:
+        tags = ["=" + base for base in LEFT + RIGHT]
+        tags[len(LEFT)] = "|".join([*(f"+{base}" for base in sequence), "=" + RIGHT[0]])
+        return tags
+
+    output = html_builder.to_html(to_tags(LOXP), to_tags(inserted), "insertion01_DAJIN2predicted", True, "", "")
+    assert _get_sequence_in_html(output) == f"{LEFT}<span class='InsRegion'>{expected}</span>{RIGHT}"

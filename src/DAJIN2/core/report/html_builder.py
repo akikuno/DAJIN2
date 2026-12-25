@@ -3,7 +3,12 @@ from __future__ import annotations
 import html
 import re
 
+from rapidfuzz.distance import Levenshtein
+
+from DAJIN2.core.report.reliability_evaluator import extract_mutated_regions
 from DAJIN2.utils.midsv_handler import is_inversion_tag
+
+MIN_INSERTED_BASES = 10
 
 ###############################################################################
 # HTML Builder
@@ -79,6 +84,14 @@ HTML_HEADER = """<!DOCTYPE html>
             text-decoration-thickness: 3px;
             text-underline-offset: auto;
         }
+
+        .InsRegion {
+            font-weight: bold;
+            text-decoration: underline;
+            text-decoration-color: #ee827c;
+            text-decoration-thickness: 3px;
+            text-underline-offset: auto;
+        }
     </style>
 </head>
 
@@ -92,6 +105,7 @@ HTML_LEGEND = """
     <span class="Sub">Substitution</span>
     <span class="Unknown">Unknown</span>
     <span class="Inv">Inversion</span>
+    <span class="InsRegion">Inserted sequence of the allele</span>
 </p>
 <hr>
 """
@@ -154,6 +168,51 @@ def add_sv_class(cons_midsv_tag, sv_range, class_name: str) -> list[str]:
 def append_inversion_allele(midsv_sv_allele, cons_midsv_tag) -> list[str]:
     inversion_range = get_inversion_range(midsv_sv_allele)
     return add_sv_class(cons_midsv_tag, inversion_range, "Inv")
+
+
+def get_insertion_range(sequence_control: str, sequence_allele: str) -> list[tuple[int, int]]:
+    """Return the ranges (start, end) of the allele that the control does not have. The ends are inclusive."""
+    return [
+        (start, end - 1)
+        for start_control, end_control, start, end in extract_mutated_regions(sequence_control, sequence_allele)
+        if (end - start) - (end_control - start_control) >= MIN_INSERTED_BASES
+    ]
+
+
+def split_insertion_tag(tag: str) -> tuple[str, str]:
+    """Return the inserted sequence and the tag that follows it (e.g. `+A|+C|=G` -> `AC`, `=G`)."""
+    *insertions, last_tag = tag.split("|")
+    return "".join(insertion[-1] for insertion in insertions), last_tag
+
+
+def highlight_inserted_sequence(reference: str, sequence: str) -> list[str]:
+    """Underline the inserted sequence, and describe its differences from that of the allele as MIDSV tags."""
+    tags = []
+    for x in Levenshtein.opcodes(reference, sequence):
+        bases, bases_sample = reference[x.src_start : x.src_end], sequence[x.dest_start : x.dest_end]
+        if x.tag == "insert":
+            # No bases can follow the inserted ones at the end of the sequence
+            tags += ["<span class='Ins'>", *(f"={base}" for base in bases_sample), "</span>"]
+        elif x.tag == "delete":
+            tags.extend(f"-{base}" for base in bases)
+        elif x.tag == "replace":
+            tags.extend(f"*{base}{base_sample}" for base, base_sample in zip(bases, bases_sample))
+        else:
+            tags.extend(f"={base}" for base in bases)
+    return ["<span class='InsRegion'>", *tags, "</span>"]
+
+
+def append_insertion_allele(midsv_sv_allele: list[str], cons_midsv_tag: list[str]) -> list[str]:
+    """Highlight the insertions of the alleles predicted by DAJIN2, which are annotated on the control (`+C|+C|=A`)."""
+    highlight_sv_allele = []
+    for tag_sv, tag_sample in zip(midsv_sv_allele, cons_midsv_tag):
+        if tag_sv.count("|") >= MIN_INSERTED_BASES and tag_sample.startswith("+"):
+            reference, _ = split_insertion_tag(tag_sv)
+            sequence, last_tag = split_insertion_tag(tag_sample)
+            highlight_sv_allele += [*highlight_inserted_sequence(reference, sequence), last_tag]
+        else:
+            highlight_sv_allele.append(tag_sample)
+    return highlight_sv_allele
 
 
 def split_html_tags(highlight_sv_allele: list[str]) -> list[str]:
@@ -263,14 +322,24 @@ def embed_mutations_to_html(highlight_sv_allele: list[str]) -> list[str]:
 
 
 def to_html(
-    midsv_sv_allele: list[str], cons_midsv_tag: list[str:], allele: str, is_sv_allele: bool, description: str = ""
+    midsv_sv_allele: list[str],
+    cons_midsv_tag: list[str],
+    allele: str,
+    is_sv_allele: bool,
+    description: str = "",
+    sequence_control: str = "",
 ) -> str:
     """Output HTML string showing a sequence with mutations colored"""
     description = html.escape(description)
     description_str = f"<h1>{description}</h1>" if description else ""
-    # Insertions do not need additional tags because they are annotated in the consensus (e.g. "+C|+C|=A")
     if allele.startswith("inversion") and is_sv_allele:
         highlight_sv_allele = append_inversion_allele(midsv_sv_allele, cons_midsv_tag)
+    elif allele.startswith("insertion") and is_sv_allele:
+        highlight_sv_allele = append_insertion_allele(midsv_sv_allele, cons_midsv_tag)
+    elif not is_sv_allele and sequence_control:
+        sequence_allele = "".join(tag[-1] for tag in midsv_sv_allele).upper()
+        insertion_range = get_insertion_range(sequence_control.upper(), sequence_allele)
+        highlight_sv_allele = add_sv_class(cons_midsv_tag, insertion_range, "InsRegion")
     else:
         highlight_sv_allele = cons_midsv_tag
 

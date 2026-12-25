@@ -34,6 +34,7 @@ def convert_to_html(
         allele,
         is_unassigned_allele,
         description=f"{SAMPLE_NAME} {header.replace('_', ' ')}",
+        sequence_control=FASTA_ALLELES["control"],
     )
 
 
