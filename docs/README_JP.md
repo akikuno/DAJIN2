@@ -269,7 +269,7 @@ Options:
   -c, --control            Specify the path to the directory containing a control FASTQ/FASTA/BAM file.
   -s, --sample             Specify the path to the directory containing a sample FASTQ/FASTA/BAM file.
   -a, --allele             Specify the path to the FASTA file.
-  -n, --name (Optional)    Set the output directory name. Default: 'Results'.
+  -n, --name (Optional)    Set the output directory name inside `DAJIN_Results`. An existing directory of the same name is replaced. Default: 'Results'.
   -b, --bed (Optional)     Specify the path to BED6 file containing genomic coordinates. Default: '' (empty string).
   -g, --genome (Optional)  Specify the reference UCSC genome ID (e.g., hg38, mm39). Default: '' (empty string).
   -t, --threads (Optional) Set the number of threads. Default: 1.
@@ -386,6 +386,8 @@ DAJIN2 gui
 
 > [!NOTE]
 > ブラウザが自動的に起動しない場合は、お使いのブラウザで`http://localhost:{PORT}/`に手動でアクセスしてください。
+>
+> GUIは、`DAJIN2 gui`を実行しているコンピュータからのみ開けます。リモートのコンピュータで使う場合は、SSHでポートを転送し（例：`ssh -L {PORT}:localhost:{PORT} user@remote`）、同じURLを開いてください。GUIには認証がないため、同じコンピュータの他のユーザーも開くことができます。
 
 
 ### GUIによる単一サンプル解析

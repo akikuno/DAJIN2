@@ -7,6 +7,7 @@ import subprocess
 import threading
 
 import pytest
+from werkzeug.datastructures import FileStorage
 
 from src.DAJIN2 import gui
 
@@ -31,13 +32,26 @@ def test_parse_threads_returns_clamped_value():
     assert gui.parse_threads("4") == 4
 
 
-def test_normalize_project_name_removes_unsafe_characters():
-    assert gui.normalize_project_name("project name!!") == "project_name"
+def test_validate_project_name_returns_the_name_as_entered(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name in ("Study", "Study_", "_Study", "v1.0", " Study "):
+        assert gui.validate_project_name(name) == name.strip()
 
 
-def test_normalize_project_name_raises_error_for_empty_name():
-    with pytest.raises(ValueError, match="Project name must include"):
-        gui.normalize_project_name("%%%")
+@pytest.mark.parametrize("name", ["", "%%%", "project name", ".Study", "..", "a/b", "../a", "a\nb"])
+def test_validate_project_name_rejects_names_instead_of_changing_them(name):
+    with pytest.raises(ValueError, match="Project name can contain only"):
+        gui.validate_project_name(name)
+
+
+def test_uploaded_files_with_the_same_saved_name_are_rejected(tmp_path):
+    files = [FileStorage(io.BytesIO(name.encode()), filename=name) for name in ("lane 1.fa", "lane_2.fa", "lane_1.fa")]
+    with pytest.raises(ValueError, match="same file name"):
+        gui.validate_uploaded_file_names(files)
+
+    gui.validate_uploaded_file_names(files[:2])
+    assert len(gui.save_uploaded_files_to_directory(files[:2], tmp_path)) == 2
+    assert (tmp_path / "lane_1.fa").read_text() == "lane 1.fa"
 
 
 def test_open_browser_uses_webbrowser_outside_wsl(monkeypatch):
@@ -167,3 +181,55 @@ def test_only_one_analysis_runs_at_a_time(tmp_path, monkeypatch):
     wait_for_the_end_of_analysis()
     assert submit().status_code == 200
     wait_for_the_end_of_analysis()
+
+
+###########################################################
+# Access control
+###########################################################
+
+
+def test_execute_accepts_connections_only_from_this_computer(monkeypatch):
+    served = {}
+    monkeypatch.setattr(gui, "serve", lambda app, **kwargs: served.update(kwargs))
+    monkeypatch.setattr(gui, "open_browser", lambda port: None)
+
+    gui.execute()
+
+    assert served["host"] == "127.0.0.1"
+
+
+@pytest.mark.parametrize(
+    "path, headers, status",
+    [
+        ("/", {"Host": "localhost:5000"}, 200),
+        ("/", {"Host": "127.0.0.1:5000"}, 200),
+        ("/", {"Host": "localhost:5000", "Sec-Fetch-Site": "cross-site"}, 200),
+        ("/status/a", {"Host": "localhost:5000", "Sec-Fetch-Site": "same-origin"}, 404),
+        ("/status/a", {"Host": "localhost:5000", "Sec-Fetch-Site": "cross-site"}, 403),
+        ("/status/a", {"Host": "localhost:5000", "Sec-Fetch-Site": "same-site"}, 403),
+        ("/", {"Host": "attacker.example:5000"}, 403),
+        ("/", {"Host": "localhost.attacker.example"}, 403),
+    ],
+)
+def test_pages_are_available_only_from_the_gui(path, headers, status):
+    assert gui.app.test_client().get(path, headers=headers).status_code == status
+
+
+@pytest.mark.parametrize("path", ["/submit", "/submit-batch"])
+@pytest.mark.parametrize(
+    "origin, status",
+    [
+        (None, 400),
+        ("http://localhost:5000", 400),  # 400 means that the request was accepted, but it has no files
+        ("http://localhost:5001", 403),
+        ("https://attacker.example", 403),
+        ("null", 403),
+    ],
+)
+def test_submission_from_other_websites_is_rejected(path, origin, status):
+    headers = {"Host": "localhost:5000"} | ({"Origin": origin} if origin else {})
+    assert gui.app.test_client().post(path, headers=headers).status_code == status
+
+
+def test_malformed_host_is_rejected():
+    assert gui.is_request_from_gui("[invalid", None, None, "/") is False

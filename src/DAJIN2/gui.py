@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -14,19 +15,22 @@ import webbrowser
 from contextlib import closing, redirect_stderr
 from pathlib import Path
 from threading import Timer
+from urllib.parse import urlsplit
 
 from flask import Flask, Response, jsonify, render_template, request, send_file
 from waitress import serve
 from werkzeug.utils import secure_filename
 
 from DAJIN2 import main
-from DAJIN2.utils import config
+from DAJIN2.utils import config, input_validator
 
 # Global variable to store progress information
 progress_queues = {}
 analysis_results = {}
 analysis_lock = threading.Lock()  # Held from the submission to the end of the analysis
-GUI_UPLOAD_ROOT_DIR = Path(config.DAJIN_RESULTS_DIR, ".gui_upload")
+# The GUI has no authentication, so only this computer can connect to it
+LOCAL_HOST = "127.0.0.1"
+LOCAL_HOST_NAMES = {"localhost", LOCAL_HOST}
 MIN_THREADS = 1
 MAX_THREADS = 32
 SINGLE_MODE_INPUT_TYPES = {"fastq", "fasta", "bam"}
@@ -37,11 +41,15 @@ def build_completion_message(result_path: str, is_batch: bool = False) -> str:
     return f"Your {scope} results are saved in the following directory: {result_path}"
 
 
-def normalize_project_name(project_name: str) -> str:
-    sanitized_name = secure_filename(project_name.strip())
-    if not sanitized_name:
-        raise ValueError("Project name must include letters, numbers, underscores, hyphens, or dots.")
-    return sanitized_name
+def validate_project_name(project_name: str) -> str:
+    """Return the project name as entered, because a changed name could replace the results of another project."""
+    project_name = project_name.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", project_name):
+        raise ValueError(
+            "Project name can contain only letters, numbers, underscores, hyphens, and dots, and cannot start with a dot."
+        )
+    input_validator.validate_name(project_name)
+    return project_name
 
 
 def parse_threads(raw_value: str | None, default: int = 1) -> int:
@@ -82,8 +90,6 @@ class ProgressLogHandler(logging.Handler):
 
 def convert_to_windows_path(unix_path):
     """Convert Unix/WSL path to Windows path"""
-    import re
-
     # Convert WSL mount paths (/mnt/drive/) to Windows drive letters
     wsl_pattern = r"^/mnt/([a-z])(/.*)?$"
     match = re.match(wsl_pattern, unix_path.lower())
@@ -101,7 +107,7 @@ def convert_to_windows_path(unix_path):
 
 def find_free_port():
     with closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as s:
-        s.bind(("", 0))
+        s.bind((LOCAL_HOST, 0))
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         return s.getsockname()[1]
 
@@ -162,15 +168,24 @@ def collect_valid_uploaded_files(files, expected_types: set[str], field_name: st
     return valid_files
 
 
+def validate_uploaded_file_names(files) -> None:
+    """Raise ValueError if different files are saved with the same file name."""
+    original_names = {}
+    for file in files:
+        safe_filename = secure_filename(file.filename)
+        if safe_filename.lower() in original_names:
+            raise ValueError(
+                f"{original_names[safe_filename.lower()]} and {file.filename} are saved as the same file name. "
+                "Please rename one of them using letters, numbers, underscores, hyphens, and dots."
+            )
+        original_names[safe_filename.lower()] = file.filename
+
+
 def save_uploaded_files_to_directory(files, output_dir: Path) -> list[str]:
     """Save uploaded files as flat files to match DAJIN2 directory expectations."""
     saved_paths = []
     for file in files:
-        safe_filename = secure_filename(file.filename)
-        if not safe_filename:
-            continue
-
-        output_path = output_dir / safe_filename
+        output_path = output_dir / secure_filename(file.filename)
         file.save(output_path)
         saved_paths.append(str(output_path))
 
@@ -215,6 +230,26 @@ def open_url_in_windows_default_browser(url: str) -> bool:
             continue
 
     return False
+
+
+def is_request_from_gui(host: str, origin: str | None, fetch_site: str | None, path: str) -> bool:
+    """Return whether a request comes from the GUI page itself, not from another website opened in the browser."""
+    try:
+        if urlsplit(f"//{host}").hostname not in LOCAL_HOST_NAMES:
+            return False
+    except ValueError:
+        return False
+    if origin is not None and origin != f"http://{host}":
+        return False
+    # The top page can be opened from a link, but the other pages are used only by the top page
+    return path == "/" or fetch_site in (None, "same-origin", "none")
+
+
+@app.before_request
+def reject_requests_from_other_websites():
+    headers = request.headers
+    if not is_request_from_gui(request.host, headers.get("Origin"), headers.get("Sec-Fetch-Site"), request.path):
+        return jsonify({"error": "Requests from other websites or computers are not accepted"}), 403
 
 
 @app.route("/")
@@ -360,8 +395,6 @@ def start_batch_analysis():
                 error_str = str(e)
 
                 # Extract the missing path from the error message
-                import re
-
                 path_match = re.search(r"'([^']*)'", error_str)
                 missing_path = path_match.group(1) if path_match else "unknown path"
 
@@ -417,7 +450,7 @@ def start_single_analysis():
         if not name.strip():
             return jsonify({"error": "Please enter a project name"}), 400
 
-        name = normalize_project_name(name)
+        name = validate_project_name(name)
 
         # Validate required files
         sample_files = request.files.getlist("sample")
@@ -439,9 +472,12 @@ def start_single_analysis():
         if len(allele_files) != 1:
             return jsonify({"error": "Please select exactly one allele FASTA file (.fa or .fasta)"}), 400
 
+        validate_uploaded_file_names(sample_files)
+        validate_uploaded_file_names(control_files)
+
         # Setup directories.
         # Keep GUI uploads outside DAJIN2 runtime tempdir to avoid cleanup collisions.
-        GUI_TEMPDIR = Path(GUI_UPLOAD_ROOT_DIR, name)
+        GUI_TEMPDIR = Path(config.GUI_UPLOAD_ROOT_DIR, name)
         if GUI_TEMPDIR.exists():
             shutil.rmtree(GUI_TEMPDIR)
         UPLOAD_FOLDER = Path(GUI_TEMPDIR, "upload")
@@ -572,8 +608,6 @@ def start_single_analysis():
                 error_str = str(e)
 
                 # Extract the missing path from the error message
-                import re
-
                 path_match = re.search(r"'([^']*)'", error_str)
                 missing_path = path_match.group(1) if path_match else "unknown path"
 
@@ -770,4 +804,4 @@ def execute():
     print(f"Assess 'http://localhost:{PORT}/' if a browser does not automatically open.")
     Timer(1, open_browser, [PORT]).start()
     with open(os.devnull, "w") as devnull, redirect_stderr(devnull):
-        serve(app, host="0.0.0.0", port=PORT)
+        serve(app, host=LOCAL_HOST, port=PORT)
