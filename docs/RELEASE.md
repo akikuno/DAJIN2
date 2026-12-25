@@ -12,6 +12,46 @@
 
 <!-- ############################################################# # -->
 
+# v0.10.0 (yyyy-mm-dd)
+
+> [!IMPORTANT]
+> **The definition of allele percentages has changed.** Reads that match two or more alleles equally well are no longer included in the percentages (see below). Do not compare percentages directly with those of previous versions.
+>
+> **Low-frequency mutations that cannot be distinguished from sequencing errors are no longer reported.** The detection limit depends on the numbers of reads of both the sample and the control. See [Detection limit](https://github.com/akikuno/DAJIN2#detection-limit).
+
+## 💥 Breaking
+
+- Exclude undetermined reads, which match two or more alleles equally well, from `Percent of reads`. These reads were previously assigned to one of the alleles.
+  - `read_summary.xlsx` shows `Number of undetermined reads` and `Percent of undetermined reads` for each sample.
+  - To calculate a percentage with all the classified reads as the denominator, multiply `Percent of reads` by (100 - `Percent of undetermined reads`) / 100.
+
+- Batch mode finishes with an error when any sample fails, after the remaining samples are analyzed. The names of all the failed samples are reported.
+
+## 🌟 New Features
+
+- Add two columns to `read_summary.xlsx` to help judge whether a minor allele really exists. No allele is removed by these indicators.
+  - `Percent of full-length reads`: the percentage of the reads that reach within 50 bases of both ends of the allele.
+  - `Possible sequencing errors of`: a more abundant mutant allele from which the allele differs by only one or two bases.
+
+## 🐛 Bug Fixes
+
+- Reduce false alleles caused by sequencing errors. Mutations are now reported only when their excess over the control cannot be explained by chance (one-sided Fisher's exact test, 0.05 / allele length for each type of mutation).
+  Substitutions are evaluated for each base, so an error such as T>C is no longer reported together with a true T>G at the same position.
+
+- Do not describe unknown bases (`N`) inside an allele as mutations in VCF files.
+
+- Fix batch mode waiting forever, or finishing without an error, when a process is killed (e.g. due to insufficient memory).
+
+- Accept one analysis at a time in the GUI. Starting another analysis could mix the files and logs of the running one.
+
+## 🔧 Maintenance
+
+- Verify SSL certificates when genome information is downloaded, and escape allele and sample names embedded in the scripts of reports.
+
+- Add a benchmark that compares the results with simulated alleles of known sequences and percentages (`tests/simulation`).
+
+---
+
 # v0.9.5 (2026-12-25)
 
 > [!IMPORTANT]

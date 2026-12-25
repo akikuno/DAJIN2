@@ -491,6 +491,20 @@ The following columns help to judge whether an allele, especially a minor one, r
 - **Percent of full-length reads**: the percentage of the reads that reach within 50 bases of both ends of the allele. In PCR amplicon sequencing, a much lower percentage than those of the other alleles suggests that the allele is derived from fragments of reads. This column is not informative for samples that are not amplified by PCR.  
 - **Possible sequencing errors of**: a more abundant mutant allele (10 times or more) from which the allele differs by only one or two bases. Sequencing errors in the reads of the abundant allele can be reported as such an allele. True mutations can also be similar to each other, so please check the BAM files.  
 
+### Detection limit
+
+DAJIN2 reports a mutation only when it is significantly more frequent in the sample than in the control. The detection limit therefore depends on the numbers of reads and on the error rate at the position.  
+The table shows the approximate percentage of an allele with a single-base substitution that passes this test with a probability of 95%, when the sample and the control have the same number of reads and the allele is 3,000 bases long.  
+
+| Reads (each of sample and control) | No error in the control | 0.5% error in the control |
+| ---: | ---: | ---: |
+| 200 | 11% | 13% |
+| 1,000 | 2.3% | 3.9% |
+| 5,000 | 0.5% | 1.6% |
+| 10,000 | 0.2% | 1.2% |
+
+These are theoretical values. The actual limit can be higher, because mutations are also examined for strand bias and errors in homopolymers, and reads are clustered afterwards. **The absence of an allele in the report does not mean that the allele is absent from the sample.** To detect minor alleles, increase the numbers of reads of both the sample and the control.  
+
 ## 3. BAM and VCF
 
 The BAM and VCF directories contain BAM and VCF files classified by allele.  
