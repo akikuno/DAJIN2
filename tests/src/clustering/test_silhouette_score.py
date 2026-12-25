@@ -3,7 +3,11 @@ import pytest
 from scipy.sparse import csr_matrix
 from sklearn.metrics import silhouette_score
 
-from DAJIN2.core.clustering.clustering import calc_silhouette_score, group_identical_rows
+from DAJIN2.core.clustering.clustering import (
+    calc_silhouette_score,
+    group_identical_rows,
+    optimize_labels,
+)
 
 
 @pytest.mark.parametrize("seed", range(20))
@@ -31,3 +35,25 @@ def test_group_identical_rows_ignores_explicit_zeros_and_order():
     X_unique, row_indices = group_identical_rows(explicit_zero)
     assert X_unique.toarray().tolist() == [[0, 2, 0]]
     assert row_indices.tolist() == [0, 0]
+
+
+def test_optimize_labels_when_all_unique_reads_are_separated():
+    """BisectingKMeans stops with a ValueError when a cluster with a single read is divided."""
+    unique_rows = np.array(
+        [
+            [0.0, 0.9, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.9, 1.2, 0.0],
+            [0.9, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.2, 0.0],
+            [0.0, 0.9, 0.0, 0.0, 1.1],
+            [0.0, 0.0, 0.9, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 1.1],
+            [0.0, 0.0, 0.0, 1.2, 1.1],
+        ]
+    )
+    sample = np.repeat(unique_rows, [6, 43, 1, 5, 7, 1, 5, 6, 1], axis=0)
+    control = np.zeros((95, 5))
+    labels = optimize_labels(csr_matrix(np.vstack([sample, control])), len(sample), len(control))
+    assert len(labels) == len(sample)
+    assert len(set(labels)) == len(unique_rows)

@@ -77,7 +77,9 @@ def optimize_labels(X: spmatrix, coverage_sample: int, coverage_control: int) ->
     prev_silhouette_score = -1
     X_unique, row_indices = group_identical_rows(X)
 
-    for n_clusters in range(2, coverage_sample):
+    # BisectingKMeans can stop with an error when there are no more different reads to divide
+    max_clusters = min(coverage_sample - 1, X_unique.shape[0])
+    for n_clusters in range(2, max_clusters + 1):
         np.random.seed(seed=1)
         labels_all = BisectingKMeans(n_clusters=n_clusters, random_state=1).fit_predict(X).tolist()
 
