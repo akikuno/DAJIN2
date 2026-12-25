@@ -42,6 +42,8 @@
 - Fix substitutions of about 5% that were missed in some samples, and insertions next to a homopolymer that were discarded as sequencing errors even when most reads had them.
   In simulated samples with a 5% substitution (1,000 reads), the substitution was detected in 20 of 20 samples, compared with 8 of 20 in v0.9.5.
 
+- Fix insertions and deletions of a few bases that were missed when their percentages were low (e.g. a 1-base deletion in 5% of the reads). Those in homopolymers can still be missed.
+
 - Fix the analysis stopping with `Cannot take a larger sample than population` when the reads have only a few kinds of mutations.
 
 - Fix mutations that were missed when only some of the reads of a knock-in allele have them (e.g. a substitution in 40% of the reads of a flox allele). All of these reads were reported as the same allele. **Please re-run analyses if it is important to distinguish knock-in alleles with and without additional mutations.**

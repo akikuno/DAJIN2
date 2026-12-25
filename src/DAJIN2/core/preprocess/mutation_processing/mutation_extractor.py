@@ -13,7 +13,12 @@ from DAJIN2.core.preprocess.error_correction.substitution_error_handler import (
     extract_substitution_errors,
 )
 from DAJIN2.core.preprocess.mutation_processing.anomaly_detector import extract_anomal_loci, extract_evident_loci
-from DAJIN2.core.preprocess.mutation_processing.indel_counter import minimize_mutation_counts, summarize_indels
+from DAJIN2.core.preprocess.mutation_processing.indel_counter import (
+    count_small_mutations,
+    minimize_mutation_counts,
+    normalize_indels,
+    summarize_indels,
+)
 from DAJIN2.core.preprocess.mutation_processing.indel_merger import (
     add_knockin_loci,
     discard_errors,
@@ -29,7 +34,7 @@ UserWarning: Exact p-value calculation does not work if there are zeros.
 """
 config.set_warnings_ignore()
 
-MIN_EXCESS_OF_SUBSTITUTIONS = 3  # %
+MIN_EXCESS_OF_MUTATIONS = 3  # %
 
 
 def extract_mutation_loci(
@@ -63,10 +68,14 @@ def extract_mutation_loci(
     )
 
     if not is_consensus:
-        # Insertions and deletions are not added, because they are frequent around the junctions of structural variants
-        anomal_loci["*"] = anomal_loci["*"] | extract_evident_loci(
-            indels_normalized_sample["*"], indels_normalized_control["*"], MIN_EXCESS_OF_SUBSTITUTIONS
+        # Large mutations are not counted, because diverse large deletions increase the deletions in wide regions
+        small_mutations_sample = normalize_indels(
+            count_small_mutations(fileio.read_jsonl(path_midsv_sample), sequence)
         )
+        for mut in ("*", "+", "-"):
+            anomal_loci[mut] = anomal_loci[mut] | extract_evident_loci(
+                small_mutations_sample[mut], indels_normalized_control[mut], MIN_EXCESS_OF_MUTATIONS
+            )
 
     # Discard loci whose difference from the control can be explained by chance
     indels_count_sample = fileio.load_pickle(path_indels_count_sample)
