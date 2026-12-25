@@ -99,7 +99,15 @@
 
 ---
 
-# v0.9.6 (yyyy-mm-dd)
+# Past Releases
+
+<!-- <details>
+<summary> v0.X.X (2025-MM-DD) </summary>
+
+</details> -->
+
+<details>
+<summary> v0.9.6 (2026-12-26) </summary>
 
 > [!IMPORTANT]
 > **Please update if you use `DAJIN2 gui`, or if you run batch files made by others.** All the previous versions could delete directories outside `DAJIN_Results`.
@@ -118,14 +126,7 @@
 - `DAJIN2 gui` no longer changes project names, except for removing spaces at both ends. Previously, `Study_` was changed to `Study` without notice, and the existing results of `Study` were replaced. Uploaded files that would be saved with the same file name are also rejected.
 - `launch_report_windows.bat` and `launch_report_mac.command` now accept connections only from the same computer. Previously, other computers on the same network could read the result files while the report was open. Launchers in existing result directories are not updated, so please replace them with the new ones.
 
----
-
-# Past Releases
-
-<!-- <details>
-<summary> v0.X.X (2025-MM-DD) </summary>
-
-</details> -->
+</details>
 
 <details>
 <summary> v0.9.5 (2026-12-25) </summary>
