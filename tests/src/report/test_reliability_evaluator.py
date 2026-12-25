@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import random
+
 import pytest
 
 from DAJIN2.core.report import reliability_evaluator
@@ -29,7 +31,7 @@ def test_evaluate_reliability():
     }
     fragment = ",".join(["=N"] * 60 + ["=A"] * 100)
     result_sample = _reads(1, 100) + _reads(2, 90) + _reads(3, 6) + _reads(4, 3) + _reads(4, 1, fragment)
-    result = reliability_evaluator.evaluate_reliability(result_sample, cons_sequences)
+    result = reliability_evaluator.evaluate_reliability(result_sample, cons_sequences, control, [])
 
     key_error, key_length = "Possible sequencing errors of", "Percent of full-length reads"
     assert {label: r[key_error] for label, r in result.items()} == {
@@ -85,3 +87,52 @@ def test_calc_percent_of_reads_with_other_large_svs_does_not_depend_on_the_order
 def test_calc_percent_of_reads_with_other_large_svs_when_all_mutations_are_diverse():
     result_sample = [{"LABEL": 1, "MIDSV": ",".join(_tags(deletion=(i * 60, 60)))} for i in range(5)]
     assert reliability_evaluator.calc_percent_of_reads_with_other_large_svs(result_sample) == {1: 100.0}
+
+
+@pytest.mark.parametrize(
+    "midsv, expected",
+    [("=A,*CG,-T,+A|+C|=G", "AGACG"), ("=A,+C|-G,=N", "ACN"), ("=A,=a,=c,=T", "AGTT")],
+)
+def test_convert_midsv_to_sequence(midsv, expected):
+    assert reliability_evaluator.convert_midsv_to_sequence(midsv) == expected
+
+
+CONTROL = "".join(random.Random(0).choices("ACGT", k=400))
+
+
+def _to_midsv(sequence: str) -> str:
+    return ",".join("=" + base for base in sequence)
+
+
+def test_calc_percents_of_reads_with_mutation():
+    control = CONTROL[:200] + "AAAAAAAA" + CONTROL[200:]
+    homopolymer = control[:200] + control[201:]
+    insertion = control[:100] + "".join(random.Random(1).choices("ACGT", k=60)) + control[100:]
+    both = insertion[:260] + insertion[261:]
+    sequences = {1: control, 2: homopolymer, 3: insertion, 4: both}
+    sample = [_to_midsv(s) for s in [control] * 5 + [homopolymer] * 2 + [insertion] * 2 + [both]]
+    reads_control = [_to_midsv(s) for s in [control] * 9 + [homopolymer]]
+    # Fragments without the loci are not included in the denominators
+    reads_control += [_to_midsv(control[300:])] * 10
+    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(sequences, control, sample, reads_control)
+    assert percents == {2: (30.0, 10.0), 3: (30.0, 0.0), 4: (30.0, 10.0)}
+
+
+def test_calc_percents_of_reads_with_mutation_when_no_read_has_the_consensus():
+    deletion, mixture = CONTROL[:200] + CONTROL[205:], CONTROL[:200] + "GG" + CONTROL[205:]
+    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
+        {1: mixture}, CONTROL, [_to_midsv(deletion)] * 5, [_to_midsv(CONTROL)] * 5
+    )
+    assert percents == {1: (0.0, 0.0)}
+
+
+def test_find_parents_of_chimeras():
+    left, right = CONTROL[:100] + "GATTACA" + CONTROL[100:], CONTROL[:300] + "CCTTGGA" + CONTROL[300:]
+    both = left[:307] + "CCTTGGA" + left[307:]
+    sequences = {1: CONTROL, 2: both, 3: left, 4: right, 5: CONTROL[:200] + "T" * 9 + CONTROL[200:]}
+    read_numbers = {1: 100, 2: 80, 3: 5, 4: 4, 5: 3}
+    parents = reliability_evaluator.find_parents_of_chimeras(sequences, read_numbers)
+    assert parents == {3: (2, 1), 4: (1, 2)}
+    # An allele is not derived from less abundant alleles
+    read_numbers = {1: 5, 2: 80, 3: 100, 4: 4, 5: 3}
+    assert 3 not in reliability_evaluator.find_parents_of_chimeras(sequences, read_numbers)

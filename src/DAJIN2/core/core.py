@@ -7,6 +7,7 @@ from pathlib import Path
 from DAJIN2.core import classification, clustering, consensus, preprocess, report
 from DAJIN2.core.preprocess.infrastructure.input_formatter import FormattedInputs
 from DAJIN2.utils import allele_handler, fastx_handler, fileio
+from DAJIN2.utils.allele_handler import to_allele_key
 
 logger = logging.getLogger(__name__)
 
@@ -308,7 +309,23 @@ def execute_sample(arguments: dict):
 
     fileio.write_jsonl(RESULT_SAMPLE, Path(ARGS.tempdir, "result", f"{ARGS.sample_name}.jsonl"))
 
-    reliability = report.reliability_evaluator.evaluate_reliability(RESULT_SAMPLE, cons_sequences)
+    reliability = report.reliability_evaluator.evaluate_reliability(
+        RESULT_SAMPLE,
+        cons_sequences,
+        ARGS.fasta_alleles["control"],
+        (
+            read["MIDSV"]
+            for read in fileio.read_jsonl(
+                Path(
+                    ARGS.tempdir,
+                    ARGS.control_name,
+                    "midsv",
+                    to_allele_key("control"),
+                    f"{ARGS.control_name}_midsv.jsonl",
+                )
+            )
+        ),
+    )
     fileio.save_pickle(reliability, Path(ARGS.tempdir, ARGS.sample_name, "consensus", "reliability.pickle"))
 
     # FASTA

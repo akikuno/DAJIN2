@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import os
+import re
 from collections import defaultdict
-from itertools import groupby
+from collections.abc import Iterable
+from itertools import groupby, permutations
 
 from rapidfuzz.distance import Levenshtein
 
@@ -17,6 +20,11 @@ MAX_DISTANCE = 2
 MAX_RATIO = 0.1
 MIN_LARGE_SV = 50
 MAX_SHIFT = 30
+MIN_MATCHES_BETWEEN_MUTATIONS = 10
+MIN_FLANK = 5
+MAX_FLANK = 50
+MAX_WINDOW = 20
+MIN_OVERLAP = 20
 
 
 def count_unread_bases(midsv_tags: list[str]) -> int:
@@ -132,7 +140,140 @@ def find_original_alleles(
     return original_alleles
 
 
-def evaluate_reliability(result_sample: list[dict], cons_sequences: dict[str, str]) -> dict[str, dict]:
+###########################################################
+# Comparison with the control sample
+###########################################################
+
+
+def convert_midsv_to_sequence(midsv: str) -> str:
+    if re.search("[a-z]", midsv):
+        return midsv_handler.convert_midsvs_to_sequence(midsv.split(",")).upper()
+    # Remove the deleted bases, the original bases of substitutions, and the symbols
+    return re.sub(r"-[A-Z]|\*[A-Z]|[^A-Z]", "", midsv)
+
+
+def extract_mutated_regions(sequence_control: str, sequence: str) -> list[tuple[int, int, int, int]]:
+    """Return (start and end on the control allele, start and end on the allele). Adjacent mutations are combined."""
+    regions = []
+    for opcode in Levenshtein.opcodes(sequence_control, sequence):
+        if opcode.tag == "equal":
+            continue
+        start = (opcode.src_start, opcode.dest_start)
+        if regions and all(x - y < MIN_MATCHES_BETWEEN_MUTATIONS for x, y in zip(start, regions[-1][1::2])):
+            regions[-1][1::2] = opcode.src_end, opcode.dest_end
+        else:
+            regions.append([opcode.src_start, opcode.src_end, opcode.dest_start, opcode.dest_end])
+    return [tuple(region) for region in regions]
+
+
+def extract_specific_sequences(sequence_control: str, sequence: str) -> list[tuple[str, str]]:
+    """
+    Extract pairs of short sequences around each mutation: (found only in the allele, found only in the control allele).
+
+    The flanks are extended until the sequences are specific, so that they cover the whole homopolymer or repeat.
+    Large mutations are represented by both of their junctions, because long sequences always contain sequencing errors.
+    """
+    pairs = []
+    for start_control, end_control, start, end in extract_mutated_regions(sequence_control, sequence):
+        loci = [(start_control, end_control, start, end)]
+        if max(end_control - start_control, end - start) > MAX_WINDOW:
+            loci = [(start_control, start_control, start, start), (end_control, end_control, end, end)]
+        for locus_start_control, locus_end_control, locus_start, locus_end in loci:
+            for flank in range(MIN_FLANK, MAX_FLANK + 1):
+                mutated = sequence[max(0, locus_start - flank) : locus_end + flank]
+                original = sequence_control[max(0, locus_start_control - flank) : locus_end_control + flank]
+                if mutated not in sequence_control and original not in sequence:
+                    if "N" not in mutated:
+                        pairs.append((mutated, original))
+                    break
+    return pairs
+
+
+def count_reads_with_sequences(midsvs: Iterable[str], pairs: set[tuple[str, str]]) -> dict[tuple[str, str], list[int]]:
+    """Count the reads with the mutated sequence and those with the original sequence."""
+    counts = {pair: [0, 0] for pair in pairs}
+    for midsv in midsvs:
+        read = convert_midsv_to_sequence(midsv)
+        for (mutated, original), count in counts.items():
+            if mutated in read:
+                count[0] += 1
+            elif original in read:
+                count[1] += 1
+    return counts
+
+
+def calc_percents_of_reads_with_mutation(
+    sequences: dict[int, str], sequence_control: str, midsvs_sample: Iterable[str], midsvs_control: Iterable[str]
+) -> dict[int, tuple[float, float]]:
+    """
+    Calculate the percentages of the reads of the sample and the control that have the mutation of each allele.
+
+    When an allele has several mutations, the one that is the most frequent in the control is used.
+    The percentages are compared directly rather than by P values, because differences in the error rate between
+    the sample and the control are statistically significant when there are many reads.
+    """
+    pairs_by_label = {
+        label: extract_specific_sequences(sequence_control, sequence) for label, sequence in sequences.items()
+    }
+    pairs = {pair for pairs in pairs_by_label.values() for pair in pairs}
+    if not pairs:
+        return {}
+    counts_sample = count_reads_with_sequences(midsvs_sample, pairs)
+    counts_control = count_reads_with_sequences(midsvs_control, pairs)
+
+    def calc_percent(count: list[int]) -> float:
+        # No reads have either sequence when all the reads have other mutations at the locus
+        return round(count[0] / max(1, sum(count)) * 100, 1)
+
+    percents = {}
+    for label, pairs in pairs_by_label.items():
+        candidates = [
+            (calc_percent(counts_control[pair]), calc_percent(counts_sample[pair]))
+            for pair in pairs
+            if sum(counts_control[pair])
+        ]
+        if candidates:
+            # When the percentages of the control are the same, the mutation less frequent in the sample is used
+            percent_control, percent_sample = min(candidates, key=lambda x: (-x[0], x[1]))
+            percents[label] = (percent_sample, percent_control)
+    return percents
+
+
+###########################################################
+# PCR chimeras
+###########################################################
+
+
+def find_parents_of_chimeras(sequences: dict[int, str], read_numbers: dict[int, int]) -> dict[int, tuple[int, int]]:
+    """
+    Find two more abundant alleles whose first and second parts compose each allele.
+
+    An incompletely extended strand can anneal to another allele in the next cycle of PCR (template switching).
+    The two alleles must share the sequence at the junction.
+    """
+    parents = {}
+    for label, sequence in sequences.items():
+        abundant = [other for other in sequences if read_numbers[other] > read_numbers[label]]
+        prefixes = {other: len(os.path.commonprefix([sequence, sequences[other]])) for other in abundant}
+        suffixes = {other: len(os.path.commonprefix([sequence[::-1], sequences[other][::-1]])) for other in abundant}
+        candidates = [
+            (first, second)
+            for first, second in permutations(abundant, 2)
+            if prefixes[first] + suffixes[second] >= len(sequence) + MIN_OVERLAP
+        ]
+        if candidates:
+            parents[label] = max(candidates, key=lambda pair: sum(read_numbers[other] for other in pair))
+    return parents
+
+
+###########################################################
+# main
+###########################################################
+
+
+def evaluate_reliability(
+    result_sample: list[dict], cons_sequences: dict[str, str], sequence_control: str, midsvs_control: Iterable[str]
+) -> dict[str, dict]:
     """Return {label (e.g. Allele01): indicators}. The keys of `cons_sequences` are such as "allele01|control|intact|50%"."""
     names = {name.split("|")[0]: name for name in cons_sequences}
     labels = {int(prefix.removeprefix("allele")): prefix for prefix in names}
@@ -144,13 +285,22 @@ def evaluate_reliability(result_sample: list[dict], cons_sequences: dict[str, st
         label for label, prefix in labels.items() if names[prefix].split("|")[1:3] == ["control", "intact"]
     }
     original_alleles = find_original_alleles(sequences, read_numbers, labels_control)
+    parents = find_parents_of_chimeras(sequences, read_numbers)
+    percents_mutation = calc_percents_of_reads_with_mutation(
+        sequences, sequence_control, (read["MIDSV"] for read in result_sample), midsvs_control
+    )
+
+    def join_names(labels_joined: Iterable[int], separator: str) -> str:
+        return separator.join(labels[label].capitalize() for label in labels_joined)
+
     return {
         prefix.capitalize(): {
             "Percent of full-length reads": percents[label],
             "Percent of reads with other large mutations": percents_other_svs[label],
-            "Possible sequencing errors of": ", ".join(
-                labels[original].capitalize() for original in original_alleles.get(label, [])
-            ),
+            "Percent of sample reads with the same mutation": percents_mutation.get(label, (None, None))[0],
+            "Percent of control reads with the same mutation": percents_mutation.get(label, (None, None))[1],
+            "Possible sequencing errors of": join_names(original_alleles.get(label, []), ", "),
+            "Possible PCR chimera of": join_names(parents.get(label, []), " + "),
         }
         for label, prefix in labels.items()
     }
