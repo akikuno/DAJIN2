@@ -214,12 +214,27 @@ def execute_sample(arguments: dict):
 
     logger.info(f"Classify {arguments['sample']}...")
 
-    classif_sample = classification.classify_alleles(
+    classif_sample, num_undetermined = classification.classify_alleles(
         ARGS.tempdir, ARGS.fasta_alleles, ARGS.sample_name, ARGS.no_filter
     )
 
     if not classif_sample:
-        raise ValueError(f"{arguments['sample']} has no reads that can be aligned to the alleles.")
+        raise ValueError(
+            f"{arguments['sample']} has no reads that can be assigned to one of the alleles "
+            f"({num_undetermined} reads match two or more alleles equally well)."
+        )
+
+    # Undetermined reads are excluded from the percentages of alleles
+    undetermined = {
+        "READNUM": num_undetermined,
+        "PERCENT": round(num_undetermined / (num_undetermined + len(classif_sample)) * 100, 3),
+    }
+    if num_undetermined:
+        logger.info(
+            f"{num_undetermined} reads ({undetermined['PERCENT']}%) of {arguments['sample']} match two or more alleles "
+            "equally well and are excluded from the percentages of alleles."
+        )
+    fileio.save_pickle(undetermined, Path(ARGS.tempdir, ARGS.sample_name, "classification", "undetermined.pickle"))
 
     fileio.save_pickle(classif_sample, Path(ARGS.tempdir, ARGS.sample_name, "classification", "classif_sample.pickle"))
 

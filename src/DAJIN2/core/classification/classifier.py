@@ -3,7 +3,7 @@ from __future__ import annotations
 from itertools import groupby
 from pathlib import Path
 
-from DAJIN2.core.classification.allele_merger import merge_minor_alleles
+from DAJIN2.core.classification.allele_merger import merge_minor_alleles, split_undetermined_reads
 from DAJIN2.utils import fileio
 from DAJIN2.utils.allele_handler import to_allele_key
 
@@ -72,7 +72,10 @@ def load_midsv_of_assigned_alleles(TEMPDIR: Path, SAMPLE_NAME: str, alleles_with
 ##########################################################
 
 
-def classify_alleles(TEMPDIR: Path, FASTA_ALLELES: dict, SAMPLE_NAME: str, no_filter: bool = False) -> list[dict]:
+def classify_alleles(
+    TEMPDIR: Path, FASTA_ALLELES: dict, SAMPLE_NAME: str, no_filter: bool = False
+) -> tuple[list[dict], int]:
+    """Return the reads with their alleles, and the number of undetermined reads."""
     score_of_each_alleles = []
     for allele in FASTA_ALLELES:
         score_of_each_alleles.extend(score_allele(get_path_midsv(TEMPDIR, SAMPLE_NAME, allele), allele))
@@ -84,5 +87,8 @@ def classify_alleles(TEMPDIR: Path, FASTA_ALLELES: dict, SAMPLE_NAME: str, no_fi
         # Apply existing filtering logic
         score_of_each_alleles_merged = merge_minor_alleles(score_of_each_alleles, threshold=5)
 
+    score_of_each_alleles_merged, undetermined_reads = split_undetermined_reads(score_of_each_alleles_merged)
+
     alleles_with_max_score = extract_alleles_with_max_score(score_of_each_alleles_merged)
-    return load_midsv_of_assigned_alleles(TEMPDIR, SAMPLE_NAME, alleles_with_max_score)
+    classif_sample = load_midsv_of_assigned_alleles(TEMPDIR, SAMPLE_NAME, alleles_with_max_score)
+    return classif_sample, len(undetermined_reads)

@@ -492,6 +492,7 @@ https://github.com/user-attachments/assets/e2de7b56-94c8-4361-a9d3-54c30d53720c
 ## 2. read_summary.xlsx
 
 read_summary.xlsxには、各アレルのリード数と存在割合が記載されています。  
+複数のアレルに同じ程度に一致し、どのアレルか決められないリード（アレル間で異なる位置まで届いていないリードなど）は、**Percent of reads**の計算から除かれます。その本数と、分類の対象となった全リードに対する割合は、サンプルごとに**Number of undetermined reads**と**Percent of undetermined reads**に記載されます。  
 レポートの積み上げ棒グラフは、`read_summary.xlsx`を可視化したものです。  
 論文用の図を作成する際などの資料としてご利用ください。  
 

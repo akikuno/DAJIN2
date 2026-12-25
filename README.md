@@ -482,6 +482,7 @@ In the report, **Allele type** indicates the allele category, and **Percent of r
 ## 2. read_summary.xlsx
 
 read_summary.xlsx lists the read counts and proportions for each allele.  
+**Undetermined reads**, which match two or more alleles equally well (e.g., reads that do not reach the locus where the alleles differ), are not included in **Percent of reads**. Their number and their percentage of all the classified reads are shown in **Number of undetermined reads** and **Percent of undetermined reads** for each sample.  
 The stacked bar chart in the report is a visualization of `read_summary.xlsx`.  
 Use it as a reference when preparing figures for publications.
 
