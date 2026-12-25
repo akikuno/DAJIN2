@@ -129,16 +129,17 @@ def copy_report_launchers(report_directory: Path) -> None:
                 pass
 
 
+def build_genome_info(genome_coordinates: dict | None) -> dict[str, str] | None:
+    """Return the genome and locus for igv.js. A locus string is 1-based, whereas `start` is 0-based (BED)."""
+    genome_coordinates = genome_coordinates or {}
+    genome, chrom, start, end = (genome_coordinates.get(key) for key in ("genome", "chrom", "start", "end"))
+    if not genome or not chrom or start is None or end is None:
+        return None
+    return {"genome": genome, "locus": f"{chrom}:{start + 1}-{end}"}
+
+
 def write_allele_viewer(report_directory: Path, genome_coordinates: dict | None, asset_prefix: str = "") -> None:
-    genome_info = None
-    if genome_coordinates:
-        genome = genome_coordinates.get("genome")
-        chrom = genome_coordinates.get("chrom")
-        start = genome_coordinates.get("start")
-        end = genome_coordinates.get("end")
-        if genome and chrom and start is not None and end is not None:
-            genome_info = {"genome": genome, "locus": f"{chrom}:{start}-{end}"}
-    genome_info_json = json.dumps(genome_info)
+    genome_info_json = json.dumps(build_genome_info(genome_coordinates))
     viewer_html = read_template("allele_viewer.html")
     viewer_css = read_template("allele_viewer.css")
     igv_helpers_js = read_template("igv_helpers.js")
@@ -241,8 +242,11 @@ def inject_plot_assets(
     script_blocks: list[str],
 ) -> None:
     html_content = html_path.read_text(encoding="utf-8")
+    if not html_content.lstrip().lower().startswith("<!doctype"):
+        html_content = "<!DOCTYPE html>\n" + html_content.replace("<html>", '<html lang="en">', 1)
     if "</head>" in html_content:
-        html_content = html_content.replace("</head>", f"{style_block}\n</head>", 1)
+        head_block = f"<title>DAJIN2 Report</title>\n{style_block}"
+        html_content = html_content.replace("</head>", f"{head_block}\n</head>", 1)
     if "<body>" in html_content:
         html_content = html_content.replace("<body>", "<body>\n", 1)
     body_injection = "\n".join(body_blocks + script_blocks)
@@ -307,15 +311,7 @@ def output_plot(
 
     modal_block = read_template("report_modal.html")
 
-    genome_info = None
-    if genome_coordinates:
-        genome = genome_coordinates.get("genome")
-        chrom = genome_coordinates.get("chrom")
-        start = genome_coordinates.get("start")
-        end = genome_coordinates.get("end")
-        if genome and chrom and start is not None and end is not None:
-            genome_info = {"genome": genome, "locus": f"{chrom}:{start}-{end}"}
-    genome_info_json = json.dumps(genome_info)
+    genome_info_json = json.dumps(build_genome_info(genome_coordinates))
 
     igv_helpers_js = read_template("igv_helpers.js")
     report_script_js = read_template("report_main.js")

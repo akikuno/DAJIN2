@@ -8,10 +8,11 @@ from collections.abc import Iterator
 from itertools import islice
 from pathlib import Path
 
+import mappy
 import pysam
 
 from DAJIN2.utils.allele_handler import to_allele_key
-from DAJIN2.utils.fileio import detect_fastx_format, is_gzip_file, read_fasta, read_fastq, sanitize_name, write_fastq
+from DAJIN2.utils.fileio import read_fasta, read_fastq, sanitize_name, write_fastq
 
 #################################################
 # Extract filename
@@ -65,16 +66,26 @@ def extract_extention(path_file: str | Path) -> str:
 
 
 def convert_bam_to_fastq(path_bam: str | Path, path_fastq: str | Path, quality_score: str = "I"):
-    """Convert a BAM file to a gzipped FASTQ file."""
+    """
+    Convert a BAM file to a gzipped FASTQ file.
+
+    Each read is written once in its original orientation. Secondary and supplementary alignments are skipped
+    because they repeat a part of the read, and reads on the reverse strand are stored as reverse complements in BAM.
+    """
     with (
         pysam.AlignmentFile(str(path_bam), "rb", check_sq=False) as bam_file,
         gzip.open(path_fastq, "wt") as fastq_file,
     ):
         for read in bam_file:
-            if read.qual is None:  # FASTA format
-                read.qual = quality_score * len(read.query_sequence)
-            fastq_entry = f"@{read.query_name}\n{read.query_sequence}\n+\n{read.qual}\n"
-            fastq_file.write(fastq_entry)
+            sequence = read.get_forward_sequence()
+            if read.is_secondary or read.is_supplementary or not sequence:
+                continue
+            qualities = read.get_forward_qualities()
+            if qualities is None:  # FASTA format
+                quality = quality_score * len(sequence)
+            else:
+                quality = pysam.qualities_to_qualitystring(qualities)
+            fastq_file.write(f"@{read.query_name}\n{sequence}\n+\n{quality}\n")
 
 
 def save_bam_files_to_single_fastq(TEMPDIR: Path, path_bam_files: list[Path], sample_name: str) -> None:
@@ -86,21 +97,6 @@ def save_bam_files_to_single_fastq(TEMPDIR: Path, path_bam_files: list[Path], sa
     convert_bam_to_fastq(str(path_concatenated_bam), path_concatenated_fastq)
 
     path_concatenated_bam.unlink()
-
-
-def merge_fastx_files_to_single_fastx(TEMPDIR: Path, path_input_files: list[Path], sample_name: str) -> None:
-    """Merge gzip and non-gzip FASTX files into a single gzip FASTX file."""
-    path_concatenated_fastx = Path(TEMPDIR, sample_name, "fastq", f"{sample_name}.fastx.gz")
-    with gzip.open(path_concatenated_fastx, "wt") as output_file:
-        for path_input_file in path_input_files:
-            if is_gzip_file(path_input_file):
-                with gzip.open(path_input_file, "rt") as input_file:
-                    for line in input_file:
-                        output_file.write(line)
-            else:
-                with open(path_input_file) as input_file:
-                    for line in input_file:
-                        output_file.write(line)
 
 
 def convert_fasta_to_fastq(path_fasta: str | Path, path_fastq: str | Path, quality_score: str = "I"):
@@ -115,16 +111,17 @@ def convert_fasta_to_fastq(path_fasta: str | Path, path_fastq: str | Path, quali
             fastq_file.write(f"{identifier}\n{sequence}\n{separator}\n{quality}\n")
 
 
-def save_fastx_files_to_single_fastq(TEMPDIR: Path, path_input_files: list[Path], sample_name: str) -> None:
-    merge_fastx_files_to_single_fastx(TEMPDIR, path_input_files, sample_name)
-    path_concatenated_fastx = Path(TEMPDIR, sample_name, "fastq", f"{sample_name}.fastx.gz")
+def save_fastx_files_to_single_fastq(
+    TEMPDIR: Path, path_input_files: list[Path], sample_name: str, quality_score: str = "I"
+) -> None:
+    """Merge FASTA/FASTQ files, which can be gzipped or have multi-line records, into a single gzipped FASTQ file."""
     path_concatenated_fastq = Path(TEMPDIR, sample_name, "fastq", f"{sample_name}.fastq.gz")
-    if detect_fastx_format == "FASTA":
-        convert_fasta_to_fastq(path_concatenated_fastx, path_concatenated_fastq)
-        path_concatenated_fastx.unlink()
-    else:
-        path_concatenated_fastx.rename(path_concatenated_fastq)
-    path_concatenated_fastx.unlink(missing_ok=True)
+    with gzip.open(path_concatenated_fastq, "wt") as fastq_file:
+        for path_input_file in path_input_files:
+            for name, sequence, quality, comment in mappy.fastx_read(str(path_input_file), read_comment=True):
+                identifier = f"{name} {comment}" if comment else name
+                quality = quality or quality_score * len(sequence)
+                fastq_file.write(f"@{identifier}\n{sequence}\n+\n{quality}\n")
 
 
 def _get_path_input_files(path_directory: Path, file_suffix: set[str]) -> list[Path]:
@@ -175,6 +172,11 @@ def overwrite_with_downsampled_fastq(path_fastq: str | Path, num_reads=10_000) -
     if is_iterator_length_below_limits(read_fastq(path_fastq), num_limits):
         return None
 
-    reads = list(read_fastq(path_fastq))
-    sampled_reads = random.sample(reads, num_reads)
+    # Only the sampled reads are kept in memory
+    num_total_reads = sum(1 for _ in read_fastq(path_fastq))
+    order_by_index = {index: order for order, index in enumerate(random.sample(range(num_total_reads), num_reads))}
+    sampled_reads = [None] * num_reads
+    for index, read in enumerate(read_fastq(path_fastq)):
+        if index in order_by_index:
+            sampled_reads[order_by_index[index]] = read
     write_fastq(sampled_reads, path_fastq, is_gzip=True)

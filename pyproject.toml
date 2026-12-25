@@ -58,7 +58,7 @@ Jinja2 = ">=3.1.0"
 
 # Custom packages
 cstag = ">=1.0.0"
-midsv = ">=0.13.1"
+midsv = ">=0.14.0"
 wslPath = ">=0.4.1"
 
 [tool.poetry.scripts]

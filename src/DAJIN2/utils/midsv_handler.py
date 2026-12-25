@@ -14,6 +14,11 @@ def is_n_tag(tag: str) -> bool:
     return False
 
 
+def is_inversion_tag(tag: str) -> bool:
+    """Return True when the reference base is inverted. Bases inserted before an inversion are uppercase (`+G|=t`)."""
+    return tag[-1].islower()
+
+
 ###########################################################
 # Convert midsv_tags to DNA sequence
 ###########################################################
@@ -46,7 +51,7 @@ def convert_midsvs_to_sequence(midsv_tags: list[str]) -> str:
             insertions, last_tag = tag.split("|")[:-1], tag.split("|")[-1]
             ins_seq = "".join([ins[1] for ins in insertions])
             sequence.append(ins_seq)
-            if not last_tag.startswith("-"):  # match or substitution
+            if last_tag and not last_tag.startswith("-"):  # match or substitution
                 sequence.append(last_tag[-1])
         else:  # match or substitution or inversion
             sequence.append(tag[-1])

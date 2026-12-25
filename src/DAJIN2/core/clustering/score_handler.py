@@ -2,18 +2,23 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator
-from itertools import groupby
+from itertools import groupby, islice
 
 from DAJIN2.core.clustering.kmer_generator import generate_mutation_kmers
 
 
-def subset_scores(labels: list[int], scores: list[int], label_most: int, length: int = 1000) -> list[int]:
-    subset = [score for label, score in zip(labels, scores) if label == label_most]
-    return subset[:length]
-
-
-def call_count(midsv_tags: Iterator[list[str]]) -> list[dict[str, int]]:
-    return [dict(Counter(midsv)) for midsv in zip(*midsv_tags)]
+def call_count(midsv_tags: Iterator[list[str]], num_reads: int = 1000) -> list[dict[str, int]]:
+    """Count tags at each position. Reads are processed in chunks to avoid holding the tags of all reads."""
+    midsv_tags = iter(midsv_tags)
+    counts: list[Counter] = []
+    while chunk := list(islice(midsv_tags, num_reads)):
+        columns = zip(*chunk)
+        if not counts:
+            counts = [Counter(column) for column in columns]
+        else:
+            for count, column in zip(counts, columns):
+                count.update(column)
+    return [dict(count) for count in counts]
 
 
 def call_percent(counts: list[dict[str, int]]) -> list[dict[str, float]]:

@@ -1,26 +1,24 @@
 from __future__ import annotations
 
 import shutil
-from collections import defaultdict
-from collections.abc import Iterator
+import sys
+from collections.abc import Iterable, Iterator
+from itertools import groupby
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import midsv
 
+from DAJIN2.core.preprocess.alignment.junction_realigner import realign_junctions_of_reads
 from DAJIN2.utils import fileio, midsv_handler, sam_handler
 from DAJIN2.utils.allele_handler import to_allele_key
 
 
-def extract_alignments_by_qname(path_sam_files: list[Path]) -> dict[str, dict[str, list[tuple[int, int, str]]]]:
-    """Collect (FLAG, POS, CIGAR) of every alignment for each read and preset."""
-    alignments_by_qname = defaultdict(lambda: defaultdict(list))
-    for path in path_sam_files:
-        preset = path.stem
-        for record in fileio.read_sam(path):
-            if record[0].startswith("@"):
-                continue
-            alignments_by_qname[record[0]][preset].append((int(record[1]), int(record[3]), record[5]))
-    return {qname: dict(alignments) for qname, alignments in alignments_by_qname.items()}
+def iterate_alignments_by_qname(path_sam: Path) -> Iterator[tuple[str, list[tuple[int, int, str]]]]:
+    """Yield (FLAG, POS, CIGAR) of each read. Alignments of a read are consecutive in a SAM file."""
+    records = (record for record in fileio.read_sam(path_sam) if not record[0].startswith("@"))
+    for qname, group in groupby(records, key=lambda record: record[0]):
+        yield qname, [(int(record[1]), int(record[3]), record[5]) for record in group]
 
 
 def _calculate_overlap(intervals: list[tuple[int, int]]) -> int:
@@ -58,41 +56,39 @@ def calculate_duplicated_length(alignments: list[tuple[int, int, str]]) -> int:
     return max(0, _calculate_overlap(query_intervals) - _calculate_overlap(reference_intervals))
 
 
-def extract_best_preset(alignments_by_qname: dict[str, dict[str, list[tuple[int, int, str]]]]) -> dict[str, str]:
-    """Select the preset with the longest alignment length, ignoring duplicated bases. Ties prefer map-ont."""
-    best_preset = {}
-    for qname, alignments_by_preset in alignments_by_qname.items():
-        alignment_lengths = {
-            preset: sum(sam_handler.calculate_alignment_length(cigar) for *_, cigar in alignments)
-            - calculate_duplicated_length(alignments)
-            for preset, alignments in alignments_by_preset.items()
-        }
-        best_preset[qname] = max(
-            alignment_lengths, key=lambda preset: (alignment_lengths[preset], preset == "map-ont")
-        )
+def extract_best_preset(path_sam_files: list[Path]) -> dict[str, str]:
+    """
+    Select the preset with the longest alignment length for each read, ignoring duplicated bases. Ties prefer map-ont.
 
+    Only the best score of each read is kept, because holding the alignments of all reads and presets requires a
+    large amount of memory.
+    """
+    best_scores: dict[str, tuple[int, bool]] = {}
+    best_preset: dict[str, str] = {}
+    for path in path_sam_files:
+        preset = sys.intern(path.stem)
+        for qname, alignments in iterate_alignments_by_qname(path):
+            duplicated_length = calculate_duplicated_length(alignments)
+            alignment_length = sum(sam_handler.calculate_alignment_length(cigar) for *_, cigar in alignments)
+            score = (alignment_length - duplicated_length, preset == "map-ont")
+            if qname not in best_scores or score > best_scores[qname]:
+                best_scores[qname] = score
+                best_preset[qname] = preset
     return best_preset
 
 
-def extract_best_alignment_length_from_sam(path_sam_files: list[Path], best_preset: dict[str, str]) -> list[list[str]]:
-    best_alignments: list[list[str]] = []
-    flag_header = False
-    for path in path_sam_files:
-        preset = path.stem
-        sam = fileio.read_sam(path)
-        for record in sam:
+def extract_best_alignments(path_sam_files: list[Path], best_preset: dict[str, str]) -> Iterator[list[str]]:
+    """Yield the headers and the alignments of the best preset of each read."""
+    for i, path in enumerate(path_sam_files):
+        for record in fileio.read_sam(path):
             if record[0].startswith("@"):
-                if not flag_header:
-                    best_alignments.append(record)
-            else:
-                qname = record[0]
-                if best_preset.get(qname) == preset:
-                    best_alignments.append(record)
-        flag_header = True
-    return best_alignments
+                if i == 0:
+                    yield record
+            elif best_preset.get(record[0]) == path.stem:
+                yield record
 
 
-def write_sam(alignments: list[list[str]], path_output: Path) -> Path:
+def write_sam(alignments: Iterable[list[str]], path_output: Path) -> Path:
     path_output.parent.mkdir(parents=True, exist_ok=True)
     with open(path_output, "w") as f:
         for record in alignments:
@@ -100,8 +96,33 @@ def write_sam(alignments: list[list[str]], path_output: Path) -> Path:
     return path_output
 
 
-def transform_to_midsv_format(path_sam: Path) -> list[dict]:
-    return midsv.transform(path_sam=path_sam, qscore=False, keep={"FLAG"})
+def transform_to_midsv_format(path_sam: Path, num_reads: int = 1000) -> Iterator[dict]:
+    """
+    Convert SAM to MIDSV in ascending order of QNAME.
+
+    `midsv.transform` loads the whole SAM file into memory, so the file is divided by reads beforehand.
+    """
+    qnames = sorted({qname for qname, _ in iterate_alignments_by_qname(path_sam)})
+    chunk_by_qname = {qname: i // num_reads for i, qname in enumerate(qnames)}
+    num_chunks = (len(qnames) + num_reads - 1) // num_reads
+
+    with TemporaryDirectory(dir=path_sam.parent) as temporary_directory:
+        paths_chunk = [Path(temporary_directory, f"{i}.sam") for i in range(num_chunks)]
+        files = [open(path, "w") for path in paths_chunk]
+        try:
+            for record in fileio.read_sam(path_sam):
+                line = "\t".join(record) + "\n"
+                if record[0].startswith("@"):
+                    for f in files:
+                        f.write(line)
+                else:
+                    files[chunk_by_qname[record[0]]].write(line)
+        finally:
+            for f in files:
+                f.close()
+        for path in paths_chunk:
+            yield from midsv.transform(path_sam=path, qscore=False, keep={"FLAG"})
+            path.unlink()
 
 
 def _find_n_boundaries(midsv_tags: list[str]) -> tuple[int, int]:
@@ -239,18 +260,6 @@ def append_best_preset(midsv_sample: list[dict], best_preset: dict[str, str]) ->
         yield m
 
 
-def append_duplicated_length(
-    midsv_sample: Iterator[dict],
-    alignments_by_qname: dict[str, dict[str, list[tuple[int, int, str]]]],
-    best_preset: dict[str, str],
-) -> Iterator[dict]:
-    for m in midsv_sample:
-        qname = m["QNAME"]
-        if qname in best_preset:
-            m["DUPLICATED_LENGTH"] = calculate_duplicated_length(alignments_by_qname[qname][best_preset[qname]])
-        yield m
-
-
 ###########################################################
 # main
 ###########################################################
@@ -283,22 +292,22 @@ def generate_midsv(ARGS, is_control: bool = False, is_sv: bool = False) -> None:
             path_sam_files = list(Path(ARGS.tempdir, name, "sam", allele_key).glob("*.sam"))
             path_midsv_output = Path(ARGS.tempdir, name, "midsv", allele_key, f"{name}_midsv.jsonl")
 
-        alignments_by_qname = extract_alignments_by_qname(path_sam_files)
-        best_preset = extract_best_preset(alignments_by_qname)
-        sam_best_alignments = extract_best_alignment_length_from_sam(path_sam_files, best_preset)
+        best_preset = extract_best_preset(path_sam_files)
 
         # Remove path_midsv_directory if there are no alignments
-        if sum(1 for record in sam_best_alignments if not record[0].startswith("@")) == 0:
+        if not best_preset:
             shutil.rmtree(path_midsv_directory, ignore_errors=True)
             continue
 
         best_sam_name = f"{ARGS.sample_name}_best.sam" if is_control and is_sv else f"{name}_best.sam"
-        path_best_sam = write_sam(sam_best_alignments, Path(path_midsv_directory, best_sam_name))
+        path_best_sam = write_sam(
+            extract_best_alignments(path_sam_files, best_preset), Path(path_midsv_directory, best_sam_name)
+        )
         midsv_chaind = transform_to_midsv_format(path_best_sam)
         midsv_sample = replace_internal_n_to_d(midsv_chaind, sequence)
+        midsv_sample = realign_junctions_of_reads(midsv_sample)
         midsv_sample = convert_flag_to_strand(midsv_sample)
         midsv_sample = filter_samples_by_n_proportion(midsv_sample)
         midsv_sample = convert_consecutive_indels(midsv_sample)
         midsv_sample = append_best_preset(midsv_sample, best_preset)
-        midsv_sample = append_duplicated_length(midsv_sample, alignments_by_qname, best_preset)
         fileio.write_jsonl(midsv_sample, path_midsv_output)

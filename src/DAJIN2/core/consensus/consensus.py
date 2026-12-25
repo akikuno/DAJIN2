@@ -9,7 +9,7 @@ from DAJIN2.core.consensus.sv_annotator import annotate_insertions_within_deleti
 from DAJIN2.utils import fileio
 from DAJIN2.utils.allele_handler import to_allele_key
 from DAJIN2.utils.config import ConsensusKey
-from DAJIN2.utils.midsv_handler import call_sequence
+from DAJIN2.utils.midsv_handler import call_sequence, is_inversion_tag
 
 ###########################################################
 # call position weight matrix (cons_pergentage)
@@ -33,7 +33,7 @@ def convert_to_percentage(
             operator = cs[0]
             if operator in {"+", "-", "*"}:
                 if operator not in mut_loci:
-                    cs = f"={nucleotide.upper()}"
+                    cs = f"={nucleotide.lower()}" if is_inversion_tag(cs) else f"={nucleotide.upper()}"
             count_cs[cs] += 1 / coverage * 100
         cons_percentage.append(dict(count_cs))
 

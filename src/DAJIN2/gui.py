@@ -467,7 +467,7 @@ def submit():
         batch_file_path = Path(GUI_TEMPDIR, "upload", "batch.csv")
         batch_file_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with open(batch_file_path, mode="w", newline="") as file:
+        with open(batch_file_path, mode="w", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=data[0].keys())
             writer.writeheader()
             writer.writerows(data)

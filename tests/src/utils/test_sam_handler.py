@@ -217,3 +217,47 @@ def test_revcomp_sam():
     assert revcomp_sam(sam_contents, genome_end) == [
         ["read1", "20", "chr1", "2", "60", "4M", "*", "0", "0", "GCAT", "4321"]
     ]
+
+
+def test_remove_microhomology_keeps_accidental_match_at_junction():
+    """The first alignment ends with G and the second starts with G, but they share no read bases."""
+    read = "ACGTTGCAAG" + "GCTTAACCTA"
+    sam = [
+        ["r", "0", "ref", "1", "60", "10M10S", "*", "0", "0", read, "I" * 20],
+        ["r", "0", "ref", "51", "60", "10S10M", "*", "0", "0", read, "I" * 20],
+    ]
+    assert remove_microhomology([record.copy() for record in sam]) == sam
+
+
+def test_remove_microhomology_with_insertion_in_shared_bases():
+    """The shared bases are removed from the alignment with more mutations, without replacing its sequence."""
+    read = "ACGTTGCAAGGCTTAACCGGATCGATCGTA"
+    sam = [
+        ["r", "0", "ref", "1", "60", "12M2I1M1I4M10S", "*", "0", "0", read, "I" * 30],
+        ["r", "0", "ref", "101", "60", "12S18M", "*", "0", "0", read, "I" * 30],
+    ]
+    first, second = remove_microhomology(sam)
+    assert (first[3], first[5], first[9]) == ("1", "12M", read[:12])
+    assert (second[3], second[5], second[9]) == ("101", "12S18M", read)
+
+
+def test_remove_microhomology_of_three_alignments():
+    """The middle alignment shares bases with both neighbors."""
+    sequence = "ACGTTGCAAC" * 6
+    sam = [
+        ["read", "0", "ref", "1", "60", "22M38S", "*", "0", "0", sequence, "I" * 60],
+        ["read", "0", "ref", "101", "60", "20S23M17S", "*", "0", "0", sequence, "I" * 60],
+        ["read", "0", "ref", "201", "60", "40S20M", "*", "0", "0", sequence, "I" * 60],
+    ]
+    trimmed = remove_microhomology(sam)
+    assert sum(calculate_alignment_length(record[5]) for record in trimmed) == 60
+
+
+def test_alignment_of_the_whole_read_is_not_trimmed_by_bases_that_match_by_chance():
+    sequence = "ACACGGTACG"
+    records = [
+        ["read", "2048", "control", "1", "60", "4M6S", "*", "0", "0", sequence, "*"],
+        ["read", "0", "control", "101", "60", "10M", "*", "0", "0", sequence, "*"],
+    ]
+    trimmed = remove_microhomology(records)
+    assert [(record[3], record[5]) for record in trimmed] == [("1", "4M6S"), ("101", "10M")]

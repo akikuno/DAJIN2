@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
@@ -15,14 +16,19 @@ Additionally, the mutation regions in the alleles after clustering should be ide
 """
 
 
-def onehot_by_mutations(midsv_sample: list[dict]) -> dict[str, np.ndarray]:
+def onehot_by_mutations(midsv_sample: Iterable[dict]) -> dict[str, np.ndarray]:
     mut_onehot = defaultdict(list)
     for c in midsv_sample:
-        midsv_tags = c["MIDSV"].split(",")
-        for mut in {"+", "-", "*"}:
-            onehot = [1 if cs.startswith(mut) else 0 for cs in midsv_tags]
-            mut_onehot[mut].append(onehot)
+        operators = [cs[0] for cs in c["MIDSV"].split(",")]
+        for mut in ("+", "-", "*"):
+            # One byte per base is sufficient for flags, whereas the default integer requires eight
+            mut_onehot[mut].append(np.array([operator == mut for operator in operators], dtype=np.uint8))
     return {mut: np.array(value) for mut, value in mut_onehot.items()}
+
+
+def count_matches(midsv_sample: Iterable[dict]) -> np.ndarray:
+    """Count the matched reads at each position."""
+    return sum(np.array([cs.startswith("=") for cs in c["MIDSV"].split(",")], dtype=np.int64) for c in midsv_sample)
 
 
 def calculate_percentage(
@@ -42,25 +48,27 @@ def get_values_to_mask(mut_percentage_sample: dict[str, np.ndarray], threshold=0
     return mask
 
 
-def apply_mask(mut_onehot: dict[str, np.ndarray], mask_sample: dict[str, np.ndarray[float]]):
-    mut_onehot_masked = {}
-    for mut, onehot in mut_onehot.items():
-        mut_onehot_masked[mut] = onehot * mask_sample[mut]
-    return mut_onehot_masked
+def sum_masked_mutations(
+    mut_onehot: dict[str, np.ndarray], mask_sample: dict[str, np.ndarray[float]], num_reads: int = 256
+) -> dict[str, np.ndarray[float]]:
+    """Sum the masked values of each read. Reads are processed in chunks to avoid a large floating-point matrix."""
+    return {
+        mut: np.concatenate(
+            [(onehot[i : i + num_reads] * mask_sample[mut]).sum(axis=1) for i in range(0, len(onehot), num_reads)]
+        )
+        for mut, onehot in mut_onehot.items()
+    }
 
 
 def identify_normal_reads(
-    mut_onehot_sample_masked: dict[str, np.ndarray],
-    mut_onehot_control_masked: dict[str, np.ndarray],
+    values_sum_by_mutation_sample: dict[str, np.ndarray],
+    values_sum_by_mutation_control: dict[str, np.ndarray],
     no_filter: bool = False,
 ) -> list[bool]:
     mutation_comparisons = {}
     for mut in {"+", "-", "*"}:
-        values_sample = mut_onehot_sample_masked[mut]
-        values_control = mut_onehot_control_masked[mut]
-
-        values_sum_sample = values_sample.sum(axis=1).reshape(-1, 1)
-        values_sum_control = values_control.sum(axis=1).reshape(-1, 1)
+        values_sum_sample = values_sum_by_mutation_sample[mut].reshape(-1, 1)
+        values_sum_control = values_sum_by_mutation_control[mut].reshape(-1, 1)
 
         # Skip outlier detection for small samples when using --no-filter
         if no_filter and len(values_sum_sample) <= 1:
@@ -87,8 +95,7 @@ def filter_control(
     """
     find similar control reads compared to sample reads
     """
-    midsv_tags = (m["MIDSV"].split(",") for m in fileio.read_jsonl(path_consensus_sample))
-    coverage_match = np.array([sum(1 for cs in midsv if cs.startswith("=")) for midsv in zip(*midsv_tags)])
+    coverage_match = count_matches(fileio.read_jsonl(path_consensus_sample))
     mut_onehot_sample = onehot_by_mutations(fileio.read_jsonl(path_consensus_sample))
 
     allele_key = to_allele_key(allele)
@@ -104,10 +111,10 @@ def filter_control(
     mut_percentage_sample = calculate_percentage(mut_onehot_sample, coverage_match)
     values_mask = get_values_to_mask(mut_percentage_sample)
 
-    mut_onehot_sample_masked = apply_mask(mut_onehot_sample, values_mask)
-    mut_onehot_control_masked = apply_mask(mut_onehot_control, values_mask)
+    values_sum_sample = sum_masked_mutations(mut_onehot_sample, values_mask)
+    values_sum_control = sum_masked_mutations(mut_onehot_control, values_mask)
 
-    return identify_normal_reads(mut_onehot_sample_masked, mut_onehot_control_masked, no_filter)
+    return identify_normal_reads(values_sum_sample, values_sum_control, no_filter)
 
 
 def cache_selected_control_by_similarity(

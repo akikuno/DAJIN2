@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import contextlib
+import re
 from pathlib import Path
 from typing import Any
+
+from DAJIN2.utils.fileio import read_lines
 
 
 class BEDError(Exception):
@@ -40,18 +44,17 @@ def parse_bed_file(bed_path: str | Path) -> list[dict[str, Any]]:
     intervals = []
 
     try:
-        with open(bed_path) as f:
-            for line_num, line in enumerate(f, 1):
-                line = line.strip()
-
-                # Skip empty lines and comments
-                if not line or line.startswith("#") or line.startswith("track"):
+        with contextlib.closing(read_lines(bed_path)) as lines:
+            for line_num, line in enumerate(lines, 1):
+                # Skip empty lines, comments, and header lines
+                if not line or line.startswith("#") or re.match(r"(track|browser)(\s|$)", line):
                     continue
 
-                fields = line.split("\t")
+                # Fields are separated by tabs or spaces
+                fields = line.split("\t") if "\t" in line else line.split()
 
-                # BED format requires 6 fields for DAJIN2: chrom, start, end, name, score, strand
-                if len(fields) != 6:
+                # The first 6 fields are required for DAJIN2: chrom, start, end, name, score, strand
+                if len(fields) < 6:
                     raise BEDError(
                         f"Invalid BED format at line {line_num}: "
                         f"DAJIN2 requires BED6 format with strand information. "
@@ -101,6 +104,12 @@ def parse_bed_file(bed_path: str | Path) -> list[dict[str, Any]]:
                     raise BEDError(
                         f"Invalid or missing strand at line {line_num}: '{fields[5]}' "
                         f"(must be '+' or '-'). DAJIN2 requires strand information for proper sequence orientation."
+                    )
+
+                if end > interval["chrom_size"]:
+                    raise BEDError(
+                        f"Invalid end position at line {line_num}: {end} "
+                        f"(must be <= the chromosome size {interval['chrom_size']} in the 5th column)"
                     )
 
                 intervals.append(interval)

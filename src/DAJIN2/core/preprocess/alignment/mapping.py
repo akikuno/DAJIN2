@@ -35,7 +35,8 @@ def to_sam(
     path_reference_fasta = str(path_reference_fasta)
     path_query_fastx = str(path_query_fastx)
 
-    SAM = [f"@SQ\tSN:{n}\tLN:{len(s)}" for n, s, _ in mappy.fastx_read(path_reference_fasta)]
+    for name, sequence, _ in mappy.fastx_read(path_reference_fasta):
+        yield f"@SQ\tSN:{name}\tLN:{len(sequence)}"
 
     ref = mappy.Aligner(path_reference_fasta, preset=preset, n_threads=threads, **options)
     if not ref:
@@ -91,9 +92,7 @@ def to_sam(
                 cs,
             ]
 
-            SAM.append("\t".join(alignment))
-
-    yield from SAM
+            yield "\t".join(alignment)
 
 
 ########################################################################
@@ -129,4 +128,5 @@ def generate_sam(
             else:
                 path_sam_file = Path(path_sam_directory, f"{preset}.sam")
 
-            path_sam_file.write_text("\n".join(sam))
+            with open(path_sam_file, "w") as f:
+                f.writelines(f"{record}\n" for record in sam)

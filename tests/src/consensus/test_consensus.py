@@ -37,3 +37,13 @@ def test_call_percentage():
         {"=T": 50.0, "*TA": 50.0},
     ]
     assert call_percentage(midsv_tags, mutation_loci, sequence) == expected_output
+
+
+def test_call_percentage_retains_inversion_at_sequence_errors():
+    midsv_tags = [["=A", "+G|=c", "*ag", "-t"], ["=A", "=c", "=a", "=t"]]
+    assert call_percentage(midsv_tags, [set()] * 4, "ACAT") == [
+        {"=A": 100.0},
+        {"=c": 100.0},
+        {"=a": 100.0},
+        {"=t": 100.0},
+    ]

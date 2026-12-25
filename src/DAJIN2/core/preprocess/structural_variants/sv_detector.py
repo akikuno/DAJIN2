@@ -15,7 +15,9 @@ from DAJIN2.core.preprocess.structural_variants.sv_handler import (
 )
 from DAJIN2.utils import fileio
 from DAJIN2.utils.allele_handler import to_allele_key
-from DAJIN2.utils.midsv_handler import convert_midsvs_to_sequence
+from DAJIN2.utils.midsv_handler import convert_midsvs_to_sequence, is_inversion_tag
+
+MIN_LARGE_INSERTION = 50
 
 ###############################################################################
 # Extract features for clustering
@@ -69,13 +71,17 @@ def get_index_and_sv_size(
                 i += 1
 
         elif sv_type == "inversion":
-            while i < len(tags) and tags[i].islower():
+            while i < len(tags) and is_inversion_tag(tags[i]):
                 sv_size += 1
                 i += 1
 
-        elif sv_type == "insertion" and tags[i].startswith("+") and "+" in mutation_loci[i]:
-            start_index = i
-            sv_size = tags[i].count("|")
+        elif sv_type == "insertion" and tags[i].startswith("+"):
+            num_inserted = tags[i].count("|")
+            # Large insertions are not sequence errors. A minor allele can be missed by the mutation loci,
+            # and its reads would be regarded as the control.
+            if "+" in mutation_loci[i] or num_inserted >= MIN_LARGE_INSERTION:
+                start_index = i
+                sv_size = num_inserted
 
         if sv_size < 10:
             i += 1
@@ -209,36 +215,21 @@ def get_midsv_consensus_by_label(
             midsv_by_label[label] = midsv_tags_control
 
     else:  # sv_type == "insertion"
-
-        def get_consensus_insertion_by_label(
-            midsv_tags_by_label: dict[int, list[str]], consensus_index_and_sv_size_by_label: dict[int, int]
-        ) -> dict[int, dict[int, str]]:
-            consensus_insertion_by_label = defaultdict(dict)
-            for label, midsv_tags in midsv_tags_by_label.items():
-                index_and_sv_size = consensus_index_and_sv_size_by_label[label]
-                for index, size in index_and_sv_size.items():
-                    insertions = []
-                    if size == 0:
-                        continue
-                    for midsv_tag in midsv_tags:
-                        if not midsv_tag[index].startswith("+"):
-                            continue
-                        if midsv_tag[index].count("|") == size:
-                            insertions.append(midsv_tag[index])
-                    if insertions:
-                        consensus_insertion = Counter(insertions).most_common()[0][0]
-                        consensus_insertion_by_label[label] |= {index: consensus_insertion}
-
-            return dict(consensus_insertion_by_label)
-
+        # Count the inserted sequences only at the required positions, without holding the tags of all reads
+        insertion_counts = defaultdict(lambda: defaultdict(Counter))
         midsv_iter = (m["MIDSV"].split(",") for m in fileio.read_jsonl(path_midsv_sample))
-        midsv_tags_by_label = defaultdict(list)
         for label, midsv_tags in zip(labels, midsv_iter):
-            midsv_tags_by_label[label].append(midsv_tags)
+            for index, size in consensus_index_and_sv_size_by_label[label].items():
+                tag = midsv_tags[index]
+                if size > 0 and tag.startswith("+") and tag.count("|") == size:
+                    insertion_counts[label][index][tag] += 1
 
-        consensus_insertion_by_label = get_consensus_insertion_by_label(
-            midsv_tags_by_label, consensus_index_and_sv_size_by_label
-        )
+        consensus_insertion_by_label = defaultdict(dict)
+        for label in dict.fromkeys(labels):
+            for index in consensus_index_and_sv_size_by_label[label]:
+                if insertion_counts[label][index]:
+                    consensus_insertion = insertion_counts[label][index].most_common(1)[0][0]
+                    consensus_insertion_by_label[label][index] = consensus_insertion
 
         ###################################################
         # Reflect SV (Insertion) in the Control allele

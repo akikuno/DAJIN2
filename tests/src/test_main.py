@@ -37,3 +37,10 @@ def test_execute_batch_mode_rejects_empty_required_values(tmp_path):
 
     with pytest.raises(ValueError, match="control"):
         main.execute_batch_mode({"file": str(path_batch)})
+
+
+def test_create_argument_dict_keeps_the_genome_of_each_row():
+    urls = {"gggenome": "url1", "goldenpath": "url2"}
+    for genome in ("mm39", "hg38"):
+        args = {"sample": "s", "control": "c", "allele": "a", "name": "n", "genome": genome}
+        assert main.create_argument_dict(args, urls, is_control=False)["genome"] == genome

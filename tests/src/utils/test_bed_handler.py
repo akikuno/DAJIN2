@@ -67,7 +67,6 @@ def test_parse_bed_file_valid_cases(tmp_path, bed_text, expected):
         # Wrong number of fields
         ("chr1\t0\t100", "Invalid BED format"),
         ("chr1\t0\t100\tmm39\t248956422", "Invalid BED format"),
-        ("chr1\t0\t100\tmm39\t248956422\t+\textra", "Invalid BED format"),
         # Missing/invalid strand
         ("chr1\t0\t100\tmm39\t248956422\t*", "Invalid or missing strand"),
         ("chr1\t0\t100\tmm39\t248956422\t.", "Invalid or missing strand"),
@@ -148,3 +147,10 @@ def test_parse_bed_file_integrity_double_validation(tmp_path):
         parse_bed_file(bed)
     msg = str(ei.value)
     assert "Invalid end position" in msg or "must be > start" in msg
+
+
+def test_parse_bed_file_ignores_optional_columns(tmp_path):
+    """BED files can have up to 12 columns."""
+    bed = write_text(tmp_path, "bed7.bed", "chr1\t0\t100\tmm39\t248956422\t+\t0")
+    [got] = parse_bed_file(bed)
+    assert (got["chrom"], got["start"], got["end"], got["strand"]) == ("chr1", 0, 100, "+")

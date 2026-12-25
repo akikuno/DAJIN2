@@ -50,9 +50,7 @@ def fetch_seq_coordinates(genome: str, gggenome_url: str, seq_subset: str) -> di
         )
         raise ValueError(error_message)
 
-    bed = beds[0]
-
-    if bed == "### No items found. ###":
+    if not beds or "### No items found. ###" in beds[0]:
         error_message = (
             f"The sequence did not match any region in the reference genome:\n"
             f"{gggenome_url}/{genome}/{seq_subset}\n\n"
@@ -63,7 +61,7 @@ def fetch_seq_coordinates(genome: str, gggenome_url: str, seq_subset: str) -> di
         )
         raise ValueError(error_message)
 
-    chrom, start, end, *_, strand = bed
+    chrom, start, end, *_, strand = beds[0]
 
     return {"chrom": chrom, "strand": strand, "start": int(start), "end": int(end)}
 

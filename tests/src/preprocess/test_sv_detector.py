@@ -54,6 +54,11 @@ from DAJIN2.core.preprocess.structural_variants.sv_detector import get_index_and
             None,
             {},
         ),
+        # A large insertion is detected regardless of the mutation loci
+        ("=G," + "+T|" * 50 + "=A,=G", "insertion", [set()] * 3, None, {1: 50}),
+        ("=G," + "+T|" * 49 + "=A,=G", "insertion", [set()] * 3, None, {}),
+        # The first base of an inversion can have inserted bases
+        ("=G,+A|+C|=t" + ",=t" * 9 + ",=G", "inversion", [set()] * 12, None, {1: 10}),
         # Test index_converter application
         (
             "=G,-T,-T,-T,-T,-T,-T,-T,-T,-T,-T,=G",

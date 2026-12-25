@@ -7,7 +7,9 @@ from DAJIN2.core.preprocess.alignment.midsv_caller import (
     calculate_duplicated_length,
     convert_consecutive_indels_to_match,
     convert_flag_to_strand,
+    extract_best_preset,
     replace_internal_n_to_d,
+    transform_to_midsv_format,
 )
 
 ###########################################################
@@ -150,3 +152,32 @@ def test_convert_consecutive_indels_to_match(cons, expected):
 )
 def test_calculate_duplicated_length(alignments, expected):
     assert calculate_duplicated_length(alignments) == expected
+
+
+def test_extract_best_preset_ignores_duplicated_bases(tmp_path):
+    """The preset that aligns the same bases to two positions must not be regarded as the longest alignment."""
+    records = {
+        "map-ont": ["r\t0\tref\t1\t60\t100M20S\t*\t0\t0\t*\t*"],
+        "sr": [
+            "r\t0\tref\t1\t60\t90M30S\t*\t0\t0\t*\t*",
+            "r\t0\tref\t301\t60\t40S50M30S\t*\t0\t0\t*\t*",
+        ],
+    }
+    paths = []
+    for preset, lines in records.items():
+        paths.append(tmp_path / f"{preset}.sam")
+        paths[-1].write_text("@SQ\tSN:ref\tLN:500\n" + "\n".join(lines) + "\n")
+
+    assert extract_best_preset(paths) == {"r": "map-ont"}
+
+
+def test_transform_to_midsv_format_is_independent_of_the_number_of_divisions(tmp_path):
+    path_sam = tmp_path / "test.sam"
+    lines = [f"r{i}\t0\tref\t1\t60\t4M\t*\t0\t0\tACGT\tIIII\tcs:Z:=ACGT" for i in (3, 1, 2, 0)]
+    path_sam.write_text("@SQ\tSN:ref\tLN:5\n" + "\n".join(lines) + "\n")
+
+    results = [list(transform_to_midsv_format(path_sam, num_reads=n)) for n in (1, 3, 1000)]
+
+    assert results[0] == results[1] == results[2]
+    assert [record["QNAME"] for record in results[0]] == ["r0", "r1", "r2", "r3"]
+    assert [path.name for path in tmp_path.iterdir()] == ["test.sam"]
