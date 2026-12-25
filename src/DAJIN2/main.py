@@ -19,7 +19,7 @@ from pathlib import Path
 
 from DAJIN2 import gui
 from DAJIN2.core import core
-from DAJIN2.utils import config, fileio, input_validator, multiprocess, report_generator
+from DAJIN2.utils import config, fastx_handler, fileio, input_validator, multiprocess, report_generator
 
 try:
     DAJIN_VERSION = importlib.metadata.version("DAJIN2")
@@ -80,6 +80,15 @@ def execute_single_mode(arguments: dict[str]):
 ################################################################################
 # Batch mode
 ################################################################################
+
+
+def discard_outputs(name: str, directory: str) -> None:
+    """Remove the outputs of a sample or control that failed on the way, so that they are not included in the reports."""
+    tempdir = Path(config.TEMP_ROOT_DIR, name)
+    sample_name = fileio.sanitize_name(fastx_handler.extract_filename(directory))
+    Path(tempdir, "result", f"{sample_name}.jsonl").unlink(missing_ok=True)
+    for path_report in Path(tempdir, "report").glob("*"):
+        shutil.rmtree(Path(path_report, sample_name), ignore_errors=True)
 
 
 def validate_headers_of_batch_file(headers: set[str], filepath: str) -> None:
@@ -158,6 +167,8 @@ def execute_batch_mode(arguments: dict[str]):
         raise FileNotFoundError(f"'{path_batchfile}' does not exist.")
 
     records = fileio.load_batchfile(path_batchfile)
+    if not records:
+        raise ValueError(f"{path_batchfile} contains no samples.")
 
     # Validate Column of the batch file
     headers = set(records[0].keys())
@@ -230,7 +241,7 @@ def execute_batch_mode(arguments: dict[str]):
             for group in groups
             if group["control"] in failed_controls
         ]
-        failed += run_DAJIN2(
+        failed_samples_of_name = run_DAJIN2(
             [group for group in groups if group["control"] not in failed_controls],
             server_urls,
             is_control=False,
@@ -238,6 +249,10 @@ def execute_batch_mode(arguments: dict[str]):
             no_filter=arguments["no_filter"],
             progress_queue=progress_queue,
         )
+
+        failed += failed_samples_of_name
+        for directory in failed_controls + failed_samples_of_name:
+            discard_outputs(name, directory)
 
         # Finish call
         if any(Path("DAJIN_Results", ".tempdir", name, "result").glob("*.jsonl")):
@@ -248,7 +263,8 @@ def execute_batch_mode(arguments: dict[str]):
         Path("DAJIN_Results", name).mkdir(parents=True, exist_ok=True)
         shutil.move(path_logfile, Path("DAJIN_Results", name))
         if not arguments["debug"]:
-            shutil.rmtree(Path("DAJIN_Results", ".tempdir", name))
+            # The directory does not exist when all the controls fail at the beginning
+            shutil.rmtree(Path("DAJIN_Results", ".tempdir", name), ignore_errors=True)
         os.environ.pop("DAJIN2_LOGFILE", None)
         os.environ.pop("DAJIN2_LOGLEVEL", None)
 

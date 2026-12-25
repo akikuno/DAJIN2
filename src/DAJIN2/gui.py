@@ -509,6 +509,7 @@ def start_single_analysis():
         # Create progress queue for this analysis
         progress_queue = queue.Queue()
         progress_queues[name] = progress_queue
+        analysis_results.pop(name, None)  # The result of the previous analysis with the same name
 
         # Prepare arguments
         arguments = {
