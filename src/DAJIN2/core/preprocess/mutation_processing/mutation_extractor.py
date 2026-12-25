@@ -35,6 +35,29 @@ UserWarning: Exact p-value calculation does not work if there are zeros.
 config.set_warnings_ignore()
 
 MIN_EXCESS_OF_MUTATIONS = 3  # %
+MIN_EXCESS_OF_MAJOR_INDELS = 20  # %
+NUM_BASES_AROUND_MAJOR_INDELS = 10
+
+
+def extract_loci_around_major_indels(
+    indels_sample: dict[str, list[float]], indels_control: dict[str, list[float]]
+) -> set[int]:
+    """
+    Extract loci next to insertions and deletions that many reads have.
+
+    A sequencing error close to such a mutation can shift or split it in the alignment of the read,
+    which looks like another mutation. The loci of the major mutations themselves are not included.
+    """
+    major_loci = {
+        i
+        for mut in ("+", "-")
+        for i in extract_evident_loci(indels_sample[mut], indels_control[mut], MIN_EXCESS_OF_MAJOR_INDELS)
+    }
+    return {
+        i + shift
+        for i in major_loci
+        for shift in range(-NUM_BASES_AROUND_MAJOR_INDELS, NUM_BASES_AROUND_MAJOR_INDELS + 1)
+    } - major_loci
 
 
 def extract_mutation_loci(
@@ -72,10 +95,12 @@ def extract_mutation_loci(
         small_mutations_sample = normalize_indels(
             count_small_mutations(fileio.read_jsonl(path_midsv_sample), sequence)
         )
+        ambiguous_loci = extract_loci_around_major_indels(small_mutations_sample, indels_normalized_control)
         for mut in ("*", "+", "-"):
-            anomal_loci[mut] = anomal_loci[mut] | extract_evident_loci(
+            evident_loci = extract_evident_loci(
                 small_mutations_sample[mut], indels_normalized_control[mut], MIN_EXCESS_OF_MUTATIONS
             )
+            anomal_loci[mut] = anomal_loci[mut] | (evident_loci if mut == "*" else evident_loci - ambiguous_loci)
 
     # Discard loci whose difference from the control can be explained by chance
     indels_count_sample = fileio.load_pickle(path_indels_count_sample)

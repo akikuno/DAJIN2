@@ -37,6 +37,8 @@ def restore(counts: dict[str, int], num_deletions_control: int = 1) -> set[str]:
         ({"*TG": 190, "=N": 10}, set()),
         # Frequent mutations are not errors
         ({"*TG": 100, "-T": 50, "*TC": 30, "+A|*TG": 20}, set()),
+        # Deletions of the same base can be induced by genome editing
+        ({"*TG": 100, "-T": 20, "=T": 80}, set()),
         # The substitution is too rare to explain the deletions
         ({"*TG": 10, "-T": 10, "=T": 180}, set()),
         # No substitution
@@ -49,7 +51,7 @@ def test_errors_at_substituted_bases_are_restored(counts, expected):
 
 def test_deletions_as_frequent_as_in_the_control_are_not_restored():
     # The substitution breaks a homopolymer, in which bases are frequently lost
-    counts = {"*TG": 60, "-T": 13, "=T": 127}
+    counts = {"*TG": 100, "-T": 13, "=T": 87}
     assert restore(counts, num_deletions_control=1) == {"-T"}
     assert restore(counts, num_deletions_control=10) == set()
 

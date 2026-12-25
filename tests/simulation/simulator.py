@@ -56,6 +56,8 @@ def build_cases(rng: random.Random) -> dict[str, Case]:
         "low_frequency_deletion": mix({"deletion1": (control[:1205] + control[1206:], 5)}),
         "small_indels": mix({"deletion5": (small_deletion, 30), "insertion6": (small_insertion, 20)}),
         "homozygous_substitution": mix({"substitution": (substitute(control, [1203]), 100)}),
+        "homozygous_deletion": mix({"deletion5": (control[:1202] + control[1207:], 100)}),
+        "homozygous_insertion": mix({"insertion6": (control[:1204] + "GGATTC" + control[1204:], 100)}),
         "shared_substitution": mix(
             {
                 "substitution": (substitute(control, [1203]), 60),
