@@ -46,6 +46,13 @@ def test_discard_common_error():
     assert result == expected_result
 
 
+def test_discard_substitution_errors():
+    percent = [{"@,*GA,@": 20, "@,*GT,@": 1, "@,-G,@": 1}, {"@,*GT,@": 1}, {"@,*GT,@": 1}]
+    errors = {0: {"*GT"}, 1: {"*GT"}}
+    result = score_handler.discard_substitution_errors(percent, errors, knockin_loci={1})
+    assert result == [{"@,*GA,@": 20, "@,-G,@": 1}, {"@,*GT,@": 1}, {"@,*GT,@": 1}]
+
+
 def test_discard_matches_and_ns():
     percent_discarded = [
         {"=A,=A,=A": 10, "=A,+I,=A": 20},

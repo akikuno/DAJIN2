@@ -31,6 +31,13 @@ def is_strand_biased(strand_counts: dict[str, int], strand_counts_overall: dict[
     return bool(fisher_exact(table, alternative="two-sided").pvalue < 0.01)
 
 
+def count_strands(path_midsv: Path) -> dict[str, int]:
+    strand_counts = {"+": 0, "-": 0}
+    for read in fileio.read_jsonl(path_midsv):
+        strand_counts[read["STRAND"]] += 1
+    return strand_counts
+
+
 def convert_nested_defaultdict_to_dict(d: dict | defaultdict) -> dict:
     """Convert nested defaultdict to a regular dict."""
     if isinstance(d, (defaultdict, dict)):
@@ -59,9 +66,7 @@ def count_strandless_of_indels(
 def extract_sequence_errors_in_strand_biased_loci(
     path_midsv_sample: Path, anomal_loci_transposed: list[set[str]]
 ) -> dict[str, set[int]]:
-    coverage = fileio.count_newlines(path_midsv_sample)
-    num_strand_plus = sum(True for m in fileio.read_jsonl(path_midsv_sample) if m["STRAND"] == "+")
-    strand_counts_overall = {"+": num_strand_plus, "-": coverage - num_strand_plus}
+    strand_counts_overall = count_strands(path_midsv_sample)
 
     count_strandness = count_strandless_of_indels(path_midsv_sample, anomal_loci_transposed)
 

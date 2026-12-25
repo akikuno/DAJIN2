@@ -39,9 +39,11 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
 
         # Load mutation_loci and knockin_loci
         path_mutation_loci = Path(TEMPDIR, SAMPLE_NAME, "mutation_loci", allele_key, "mutation_loci.pickle")
+        path_substitution_errors = path_mutation_loci.with_name("substitution_errors.pickle")
         path_knockin_loci = Path(TEMPDIR, SAMPLE_NAME, "knockin_loci", allele_key, "knockin.pickle")
 
         mutation_loci: list[set[str]] = fileio.load_pickle(path_mutation_loci)
+        substitution_errors: dict[int, set[str]] = fileio.load_pickle(path_substitution_errors)
         knockin_loci: set[int] = fileio.load_pickle(path_knockin_loci) if path_knockin_loci.exists() else set()
 
         # Skip clustering when the number of reads is too small or there is no mutation
@@ -53,7 +55,9 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
             continue
 
         # Calculate scores to temporary files
-        mutation_score: list[dict[str, float]] = make_score(path_sample, path_control, mutation_loci, knockin_loci)
+        mutation_score: list[dict[str, float]] = make_score(
+            path_sample, path_control, mutation_loci, knockin_loci, substitution_errors
+        )
 
         scores_sample = annotate_score(path_sample, mutation_score, mutation_loci)
         scores_control = annotate_score(path_control, mutation_score, mutation_loci, is_control=True)
