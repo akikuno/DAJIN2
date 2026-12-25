@@ -13,7 +13,6 @@ from DAJIN2.core.clustering.strand_bias_handler import count_strand_distribution
 from DAJIN2.core.clustering.substituted_loci_handler import (
     calc_substitution_error_rates,
     extract_errors_at_substitutions,
-    extract_reversions,
     realign_around_substitutions,
     restore_reversions,
     restore_substitutions,
@@ -49,6 +48,18 @@ def extract_homopolymer_loci(sequence: str) -> set[int]:
     return {i for match in re.finditer(pattern, sequence.upper()) for i in range(match.start(), match.end() + 1)}
 
 
+def load_substitution_error_rates(TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> dict[str, float]:
+    control_key = to_allele_key("control")
+    path_midsv = Path(TEMPDIR, CONTROL_NAME, "midsv", control_key, f"{CONTROL_NAME}_midsv.jsonl")
+    path_count = Path(TEMPDIR, CONTROL_NAME, "mutation_loci", control_key, f"{CONTROL_NAME}_count.pickle")
+    path_fasta = Path(TEMPDIR, SAMPLE_NAME, "fasta", f"{control_key}.fasta")
+    return calc_substitution_error_rates(
+        (read["MIDSV"] for read in fileio.read_jsonl(path_midsv)),
+        fileio.load_pickle(path_count),
+        next(iter(fileio.read_fasta(path_fasta)))["sequence"],
+    )
+
+
 def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[dict[str]]:
     labels_result = []
     max_label = 1
@@ -58,6 +69,7 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
         Path(TEMPDIR, SAMPLE_NAME, "midsv", control_key, f"{SAMPLE_NAME}_midsv.jsonl")
     )
     classif_sample.sort(key=lambda x: x["ALLELE"])
+    error_rates = load_substitution_error_rates(TEMPDIR, SAMPLE_NAME, CONTROL_NAME)
     min_cluster_size = max(5, int(len(classif_sample) * 0.5 // 100))  # 0.5% of the samples
 
     for allele, group in groupby(classif_sample, key=lambda x: x["ALLELE"]):
@@ -103,10 +115,9 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
         path_sample = Path(TEMPDIR, SAMPLE_NAME, "clustering", f"tmp_{allele_key}_{unique_id}.jsonl")
         count_control = fileio.load_pickle(path_count_control)
         reads = realign_around_substitutions(reads, mutation_loci, count_control, sequence)
-        errors = extract_errors_at_substitutions(reads, mutation_loci, count_control)
-        error_rates = calc_substitution_error_rates(read["MIDSV"] for read in fileio.read_jsonl(path_control))
-        reversions = extract_reversions(reads, mutation_loci, error_rates)
-        reads_corrected = restore_reversions(restore_substitutions(reads, errors), reversions)
+        errors = extract_errors_at_substitutions(reads, mutation_loci, count_control, sequence)
+        reads_corrected = restore_substitutions(reads, errors)
+        reads_corrected = restore_reversions(reads_corrected, mutation_loci, error_rates)
         reads_corrected = correct_errors_around_major_indels(reads_corrected, count_control, sequence)
         fileio.write_jsonl(data=reads_corrected, file_path=path_sample)
 

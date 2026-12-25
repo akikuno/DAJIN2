@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
+
 from DAJIN2.core.preprocess.error_correction.homopolymer_handler import extract_sequence_errors_in_homopolymer_loci
 from DAJIN2.core.preprocess.error_correction.random_error_handler import extract_random_errors
 from DAJIN2.core.preprocess.error_correction.sequence_error_handler import (
@@ -68,13 +70,19 @@ def extract_mutation_loci(
         indels_normalized_sample, indels_normalized_control, thresholds, is_consensus
     )
 
+    indels_count_sample = fileio.load_pickle(path_indels_count_sample)
+    indels_count_control = fileio.load_pickle(path_indels_count_control)
+
     error_ratios = None
     if not is_consensus:
         # Large mutations are not counted, because diverse large deletions increase the deletions in wide regions
         small_mutations_sample = normalize_indels(
             count_small_mutations(fileio.read_jsonl(path_midsv_sample), sequence)
         )
-        error_ratios = calc_error_ratios(small_mutations_sample, fileio.load_pickle(path_indels_normalized_control))
+        coverage_control = np.median(np.sum([indels_count_control[mut] for mut in ("=", "+", "-", "*")], axis=0))
+        error_ratios = calc_error_ratios(
+            small_mutations_sample, fileio.load_pickle(path_indels_normalized_control), coverage_control
+        )
         for mut in ("*", "+", "-"):
             evident_loci = extract_evident_loci(
                 small_mutations_sample[mut],
@@ -84,8 +92,6 @@ def extract_mutation_loci(
             anomal_loci[mut] = anomal_loci[mut] | evident_loci
 
     # Discard loci whose difference from the control can be explained by chance
-    indels_count_sample = fileio.load_pickle(path_indels_count_sample)
-    indels_count_control = fileio.load_pickle(path_indels_count_control)
     random_errors: dict[str, set[int]] = extract_random_errors(
         indels_count_sample, indels_count_control, anomal_loci, error_ratios
     )

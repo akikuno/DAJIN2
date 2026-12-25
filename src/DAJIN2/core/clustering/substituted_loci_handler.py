@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Iterable
-from itertools import islice
 
 from scipy.stats import binom
 
@@ -15,14 +15,18 @@ Their frequency cannot be estimated from the control, which does not have the su
 frequently lost when the substitution creates a homopolymer (e.g. GTC -> GGC).
 Reads with the same base as the control can be derived from the control allele. They are regarded as errors only when
 most of the reads have the substitution and the reads are as rare as the same type of errors in the control.
+
+Mutations supported by more reads than expected from errors are retained, because they can be true minor alleles.
 """
 
 MIN_PERCENT_OF_SUBSTITUTION = 20
-MAX_RATIO_OF_DELETIONS = 0.15  # Deletions of the same base can also be induced by genome editing
+# Deletions of the same base can also be induced by genome editing
+MAX_RATIO_OF_DELETIONS = 0.05
+MAX_RATIO_OF_DELETIONS_IN_HOMOPOLYMER = 0.15  # When the substitution creates a homopolymer
 MAX_PERCENT_OF_OTHER_ERRORS = 3
 MIN_RATIO_TO_EXPECTED = 2
 MIN_PVALUE_OF_ERRORS = 0.01
-MAX_READS_OF_CONTROL = 1000
+MIN_PERCENT_OF_VARIANTS_IN_CONTROL = 10
 NUM_FLANKING_BASES = 5
 
 
@@ -36,7 +40,15 @@ def get_tag(midsv_tags: list[str], i: int) -> str:
     return tag
 
 
-def find_errors(count: Counter, num_deletions_control: int, coverage_control: int) -> dict[str, str]:
+def get_max_ratio_of_deletions(substitution: str, locus: int, sequence: str) -> float:
+    neighbors = sequence[max(0, locus - 1) : locus] + sequence[locus + 1 : locus + 2]
+    is_homopolymer = substitution[-1] in neighbors.upper()
+    return MAX_RATIO_OF_DELETIONS_IN_HOMOPOLYMER if is_homopolymer else MAX_RATIO_OF_DELETIONS
+
+
+def find_errors(
+    count: Counter, num_deletions_control: int, coverage_control: int, locus: int, sequence: str
+) -> dict[str, str]:
     """Return {tag: substitution} for the tags regarded as sequencing errors in the reads with the substitution."""
     coverage = sum(count.values())
     substitutions = [tag for tag in count if tag.startswith("*")]
@@ -50,7 +62,7 @@ def find_errors(count: Counter, num_deletions_control: int, coverage_control: in
     # Reads without the substitution are expected to have deletions as frequently as the control
     num_others = coverage - count["-"] - count[substitution]
     num_expected = num_others * num_deletions_control / max(1, coverage_control)
-    is_minor = count["-"] < count[substitution] * MAX_RATIO_OF_DELETIONS
+    is_minor = count["-"] < count[substitution] * get_max_ratio_of_deletions(substitution, locus, sequence)
     if is_minor and count["-"] > num_expected * MIN_RATIO_TO_EXPECTED:
         errors.add("-")
 
@@ -62,7 +74,7 @@ def find_errors(count: Counter, num_deletions_control: int, coverage_control: in
 
 
 def extract_errors_at_substitutions(
-    reads: list[dict], mutation_loci: list[set[str]], count_control: dict[str, list[int]]
+    reads: list[dict], mutation_loci: list[set[str]], count_control: dict[str, list[int]], sequence: str
 ) -> dict[int, dict[str, str]]:
     counts = {i: Counter() for i, mutations in enumerate(mutation_loci) if "*" in mutations}
     for read in reads:
@@ -74,7 +86,7 @@ def extract_errors_at_substitutions(
     errors = {}
     for i, count in counts.items():
         coverage_control = sum(count_control[mutation][i] for mutation in ("=", "+", "-", "*"))
-        errors[i] = find_errors(count, count_control["-"][i], coverage_control)
+        errors[i] = find_errors(count, count_control["-"][i], coverage_control, i, sequence)
     return {i: tags for i, tags in errors.items() if tags}
 
 
@@ -112,6 +124,7 @@ def is_loss_of_substituted_base(
     num_lost: int,
     num_substituted: int,
     num_others: int,
+    substitution: str,
     locus: int,
     sequence: str,
     count_control: dict[str, list[int]],
@@ -124,7 +137,46 @@ def is_loss_of_substituted_base(
         end += 1
     coverage_control = sum(count_control[mutation][locus] for mutation in ("=", "+", "-", "*"))
     num_expected = num_others * sum(count_control["-"][start:end]) / max(1, coverage_control)
-    return num_expected * MIN_RATIO_TO_EXPECTED < num_lost < num_substituted * MAX_RATIO_OF_DELETIONS
+    max_ratio = get_max_ratio_of_deletions(substitution, locus, sequence)
+    return num_expected * MIN_RATIO_TO_EXPECTED < num_lost < num_substituted * max_ratio
+
+
+def find_realignments(
+    counts: Counter, substitution: str, ratio: float, locus: int, count_control: dict[str, list[int]], sequence: str
+) -> dict[str, list[str]]:
+    """Return {sequence around the substitution: MIDSV tags that contain the substitution}."""
+    start, end = locus - NUM_FLANKING_BASES, locus + NUM_FLANKING_BASES + 1
+    tags_control = [f"={base}" for base in sequence[start:end]]
+    tags_major = [*tags_control]
+    tags_major[NUM_FLANKING_BASES] = substitution
+    lost = sequence[start:locus] + sequence[locus + 1 : end]
+    variants_control = create_tags_with_single_error(tags_control)
+    num_reads = sum(counts.values())
+
+    realignments = {}
+    for seq, tags in create_tags_with_single_error(tags_major).items():
+        # Frequent sequences can be true alleles
+        if seq in {lost, sequence[start:end]} or counts[seq] / num_reads * 100 >= MAX_PERCENT_OF_OTHER_ERRORS:
+            continue
+        # Some sequences can also be derived from the control allele by a single error
+        if seq not in variants_control or ratio > 0.5:
+            realignments[seq] = tags
+
+    num_substituted = round(num_reads * ratio)
+    num_others = num_reads - num_substituted - counts[lost]
+    if is_loss_of_substituted_base(
+        counts[lost], num_substituted, num_others, substitution, locus, sequence, count_control
+    ):
+        realignments[lost] = tags_major
+    return realignments
+
+
+def extract_aligned_sequence(midsv_tags: list[str], locus: int, sequence: str) -> str:
+    """Return the sequence of the read around the locus. It is empty when its ends are not aligned to the allele."""
+    start, end = locus - NUM_FLANKING_BASES, locus + NUM_FLANKING_BASES + 1
+    if midsv_tags[start] != f"={sequence[start]}" or midsv_tags[end - 1] != f"={sequence[end - 1]}":
+        return ""
+    return convert_midsvs_to_sequence(midsv_tags[start:end])
 
 
 def realign_around_substitutions(
@@ -138,110 +190,106 @@ def realign_around_substitutions(
     lost G are aligned as a deletion of the first G and a substitution of the second G.
     The input reads are not modified.
     """
-    for locus, (substitution, ratio) in extract_major_substitutions(reads, mutation_loci).items():
-        start, end = locus - NUM_FLANKING_BASES, locus + NUM_FLANKING_BASES + 1
-        if start < 0 or end > len(sequence):
-            continue
-        tags_control = [f"={base}" for base in sequence[start:end].upper()]
-        tags_major = [*tags_control]
-        tags_major[NUM_FLANKING_BASES] = substitution
-        lost = sequence[start:locus].upper() + sequence[locus + 1 : end].upper()
-        variants = create_tags_with_single_error(tags_major)
-        variants_control = create_tags_with_single_error(tags_control)
+    sequence = sequence.upper()
+    substitutions = {
+        locus: value
+        for locus, value in extract_major_substitutions(reads, mutation_loci).items()
+        if NUM_FLANKING_BASES <= locus < len(sequence) - NUM_FLANKING_BASES
+    }
+    if not substitutions:
+        return reads
 
-        sequences = []
-        for read in reads:
-            tags = read["MIDSV"].split(",")[start:end]
-            is_aligned = tags[0] == tags_control[0] and tags[-1] == tags_control[-1]
-            sequences.append(convert_midsvs_to_sequence(tags) if is_aligned else "")
-        counts = Counter(sequences)
-        num_reads = len(reads) - counts[""]
-        num_substituted = round(num_reads * ratio)
+    counts = {locus: Counter() for locus in substitutions}
+    for read in reads:
+        midsv_tags = read["MIDSV"].split(",")
+        for locus, count in counts.items():
+            count[extract_aligned_sequence(midsv_tags, locus, sequence)] += 1
 
-        realigned = {seq: tags for seq, tags in variants.items() if seq not in variants_control}
-        # These sequences can also be derived from the control allele by a single error
-        if ratio > 0.5:
-            realigned |= {
-                seq: tags
-                for seq, tags in variants.items()
-                if seq in variants_control
-                and seq not in {lost, "".join(tag[1] for tag in tags_control)}
-                and counts[seq] / max(1, num_reads) * 100 < MAX_PERCENT_OF_OTHER_ERRORS
-            }
-        num_others = num_reads - num_substituted - counts[lost]
-        if is_loss_of_substituted_base(
-            counts[lost], num_substituted, num_others, locus, sequence.upper(), count_control
-        ):
-            realigned[lost] = tags_major
+    realignments = {}
+    for locus, (substitution, ratio) in substitutions.items():
+        del counts[locus][""]
+        if counts[locus]:
+            realignments[locus] = find_realignments(counts[locus], substitution, ratio, locus, count_control, sequence)
 
-        reads_realigned = []
-        for read, seq in zip(reads, sequences):
-            if seq in realigned:
-                tags = read["MIDSV"].split(",")
-                tags[start:end] = realigned[seq]
-                read = read | {"MIDSV": ",".join(tags)}
-            reads_realigned.append(read)
-        reads = reads_realigned
-    return reads
+    realigned = []
+    for read in reads:
+        midsv_tags = read["MIDSV"].split(",")
+        is_realigned = False
+        for locus, tags_by_sequence in realignments.items():
+            tags = tags_by_sequence.get(extract_aligned_sequence(midsv_tags, locus, sequence))
+            if tags:
+                midsv_tags[locus - NUM_FLANKING_BASES : locus + NUM_FLANKING_BASES + 1] = tags
+                is_realigned = True
+        realigned.append(read | {"MIDSV": ",".join(midsv_tags)} if is_realigned else read)
+    return realigned
 
 
-def calc_substitution_error_rates(midsvs_control: Iterable[str]) -> dict[str, float]:
-    """Return how frequently each type of substitutions (e.g. `*GT`) is found in the control."""
-    counts = Counter()
-    for midsv in islice(midsvs_control, MAX_READS_OF_CONTROL):
-        counts.update(midsv.split(","))
-    coverages = Counter()
-    for tag, count in counts.items():
-        if tag[0] in "=*":
-            coverages[tag[1]] += count
-    return {tag: count / coverages[tag[1]] for tag, count in counts.items() if tag[0] == "*"}
-
-
-def extract_reversions(
-    reads: list[dict], mutation_loci: list[set[str]], error_rates: dict[str, float]
-) -> dict[int, dict[str, str]]:
+def calc_substitution_error_rates(
+    midsvs_control: Iterable[str], count_control: dict[str, list[int]], sequence_control: str
+) -> dict[str, float]:
     """
-    Extract substitutions of most of the reads that are misread as the same base as the control.
+    Return how frequently each type of substitutions (e.g. `*GT`) is found in the control.
+
+    The reads must be aligned to the control allele, because the differences in the designs of alleles are not errors.
+    Loci where the control sample itself has a variant are not included.
+    """
+    variants = set()
+    coverages = Counter()
+    for i, (base, matches, substituted) in enumerate(
+        zip(sequence_control.upper(), count_control["="], count_control["*"])
+    ):
+        if substituted * 100 >= (matches + substituted) * MIN_PERCENT_OF_VARIANTS_IN_CONTROL:
+            variants.add(i)
+        else:
+            coverages[base] += matches + substituted
+    counts = Counter()
+    for midsv in midsvs_control:
+        counts.update(re.findall(r"\*[ACGT]{2}", midsv))
+        if variants:
+            midsv_tags = midsv.split(",")
+            counts.subtract(tag for i in variants for tag in re.findall(r"\*[ACGT]{2}", midsv_tags[i]))
+    return {tag: count / coverages[tag[1]] for tag, count in counts.items() if count > 0 and coverages[tag[1]]}
+
+
+def restore_reversions(reads: list[dict], mutation_loci: list[set[str]], error_rates: dict[str, float]) -> list[dict]:
+    """
+    Replace the bases misread as those of the control with the substitutions that most of the reads have.
 
     The rate of the errors varies between loci, so that twice the average rate is allowed.
+    Reads that lack two or more of the substitutions are not modified, because errors rarely occur at both of them.
+    The input reads are not modified.
     """
-    counts = {i: Counter() for i, mutations in enumerate(mutation_loci) if "*" in mutations}
+    substitutions = {
+        locus: substitution
+        for locus, (substitution, ratio) in extract_major_substitutions(reads, mutation_loci).items()
+        if ratio > 0.5
+    }
+    if not substitutions:
+        return reads
+
+    loci_by_read = []
+    num_substituted, num_original = Counter(), Counter()
     for read in reads:
         midsv_tags = read["MIDSV"].split(",")
-        for i, count in counts.items():
-            count[midsv_tags[i]] += 1
+        loci = [i for i, substitution in substitutions.items() if midsv_tags[i] == f"={substitution[1]}"]
+        num_substituted.update(i for i, substitution in substitutions.items() if midsv_tags[i] == substitution)
+        num_original.update(loci)
+        loci_by_read.append(loci)
 
-    reversions = {}
-    for i, count in counts.items():
-        tag, num_reads = max(count.items(), key=lambda x: (x[1], x[0]))
-        if not tag.startswith("*") or num_reads <= sum(count.values()) / 2:
-            continue
-        original, substituted = tag[1], tag[2]
-        num_original = count[f"={original}"]
-        rate = min(1, error_rates.get(f"*{substituted}{original}", 0) * MIN_RATIO_TO_EXPECTED)
-        if num_original and binom.sf(num_original - 1, num_original + num_reads, rate) > MIN_PVALUE_OF_ERRORS:
-            reversions[i] = {f"={original}": tag}
-    return reversions
+    reversions = set()
+    for i, substitution in substitutions.items():
+        rate = min(1, error_rates.get(f"*{substitution[2]}{substitution[1]}", 0) * MIN_RATIO_TO_EXPECTED)
+        num_reads = num_original[i] + num_substituted[i]
+        if num_original[i] and binom.sf(num_original[i] - 1, num_reads, rate) > MIN_PVALUE_OF_ERRORS:
+            reversions.add(i)
 
-
-def restore_reversions(reads: list[dict], reversions: dict[int, dict[str, str]]) -> list[dict]:
-    """
-    Replace the misread bases with the substitutions. The input reads are not modified.
-
-    Reads without any of the substitutions are derived from the control allele when there are two or more substitutions,
-    because errors rarely occur at all of them.
-    """
     restored = []
-    for read in reads:
-        midsv_tags = read["MIDSV"].split(",")
-        replacements = {i: tags[midsv_tags[i]] for i, tags in reversions.items() if midsv_tags[i] in tags}
-        has_substitution = any(midsv_tags[i] in tags.values() for i, tags in reversions.items())
-        if not replacements or (len(reversions) > 1 and not has_substitution):
-            restored.append(read)
-            continue
-        for i, substitution in replacements.items():
-            midsv_tags[i] = substitution
-        restored.append(read | {"MIDSV": ",".join(midsv_tags)})
+    for read, loci in zip(reads, loci_by_read):
+        if len(loci) == 1 and loci[0] in reversions:
+            midsv_tags = read["MIDSV"].split(",")
+            midsv_tags[loci[0]] = substitutions[loci[0]]
+            read = read | {"MIDSV": ",".join(midsv_tags)}
+        restored.append(read)
     return restored
 
 

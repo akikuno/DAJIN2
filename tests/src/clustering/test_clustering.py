@@ -48,3 +48,26 @@ def test_exceptional_reads_do_not_hide_a_minor_allele():
 def test_reads_without_mutations_are_not_divided():
     X = csr_matrix(_create_reads((100, {}), (1, {3: 5.0}), (100, {})))
     assert len(set(determine_labels(X, coverage_sample=101))) == 1
+
+
+def test_reads_that_share_a_score_among_exceptional_reads_are_used():
+    """Every read of a minor allele has a different error, so that no row is common."""
+    minor = [(1, MINOR | {i: 5.0}) for i in range(11, 20)] + [(1, MINOR | {0: 5.0})]
+    sample = _create_reads((90, MAJOR), *minor)
+    X = csr_matrix(np.vstack([sample, _create_reads((100, {}))]))
+    assert extract_common_rows(X, len(sample)).all()
+    labels = determine_labels(X, len(sample))
+    assert len(set(labels[:90])) == 1
+    assert not set(labels[:90]) & set(labels[90:])
+
+
+def test_labels_do_not_depend_on_the_order_of_reads():
+    """The exceptional read is equally near to two alleles."""
+    sample = _create_reads((60, {2: 5.0}), (40, {3: 5.0}), (1, {2: 5.0, 3: 5.0}))
+    control = _create_reads((100, {}))
+    groups = []
+    for order in (np.arange(101), np.arange(101)[::-1]):
+        labels = determine_labels(csr_matrix(np.vstack([sample[order], control])), 101)
+        by_read = dict(zip(order.tolist(), labels))
+        groups.append((by_read[100] == by_read[0], by_read[100] == by_read[60]))
+    assert groups == [(True, False)] * 2

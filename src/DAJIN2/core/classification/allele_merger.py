@@ -38,22 +38,30 @@ def count_reads_of_best_alleles(score_of_each_alleles: list[dict]) -> dict[str, 
 
 def merge_minor_alleles(score_of_each_alleles: list[dict], threshold: int = 5) -> list[dict]:
     """
-    Remove minor alleles one by one, so that their reads are assigned to the next best allele.
+    Remove minor alleles from the least supported one, so that their reads are assigned to the next best allele.
 
     An allele is minor when it is the only best allele of fewer than `threshold` reads. Therefore, undetermined reads
     between an allele that exists in the sample and one that does not are assigned to the former.
     Reads aligned only to removed alleles are excluded entirely. They cannot be relabeled as another allele because
     their MIDSV describes the removed allele, whose length differs. The last remaining allele is kept even if it is minor.
     When the numbers of reads are the same, the control allele is kept, because no read supports the other alleles more.
+    The other alleles are removed at the same time, so that the result does not depend on the order of the alleles.
     """
     while True:
         allele_counts = count_reads_of_best_alleles(score_of_each_alleles)
         minor_alleles = [allele for allele, count in allele_counts.items() if count < threshold]
         if not minor_alleles or len(allele_counts) == 1:
             return score_of_each_alleles
-        # Alleles other than control are kept in the order of the input when the numbers of reads are the same
-        removed_allele = min(reversed(minor_alleles), key=lambda allele: (allele_counts[allele], allele == "control"))
-        score_of_each_alleles = [score for score in score_of_each_alleles if score["ALLELE"] != removed_allele]
+        # Control is removed last
+        num_reads, is_control = min((allele_counts[allele], allele == "control") for allele in minor_alleles)
+        removed_alleles = {
+            allele
+            for allele in minor_alleles
+            if (allele_counts[allele], allele == "control") == (num_reads, is_control)
+        }
+        if removed_alleles == {score["ALLELE"] for score in score_of_each_alleles}:
+            removed_alleles.remove(min(removed_alleles))
+        score_of_each_alleles = [score for score in score_of_each_alleles if score["ALLELE"] not in removed_alleles]
 
 
 def split_undetermined_reads(score_of_each_alleles: list[dict]) -> tuple[list[dict], dict[tuple[str, ...], int]]:

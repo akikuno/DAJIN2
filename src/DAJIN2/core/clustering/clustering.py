@@ -114,19 +114,57 @@ def optimize_labels(X: spmatrix, coverage_sample: int, coverage_control: int) ->
     return labels_best
 
 
+def has_unrepresented_score(X: spmatrix, is_common: np.ndarray, coverage_sample: int, min_reads: int) -> np.ndarray:
+    """Return True for the reads of the sample with a score shared only by several exceptional reads."""
+
+    def extract_scores(index: int) -> list[tuple[int, float]]:
+        start, end = X.indptr[index : index + 2]
+        return [(i, value) for i, value in zip(X.indices[start:end], X.data[start:end]) if value]
+
+    is_unrepresented = np.full(X.shape[0], False)
+    exceptional = {i: extract_scores(i) for i in np.flatnonzero(~is_common[:coverage_sample])}
+    counts = Counter(score for scores in exceptional.values() for score in scores)
+    shared = {score for score, count in counts.items() if count >= min_reads}
+    if not shared:
+        return is_unrepresented
+    first_common_rows = np.flatnonzero(is_common)[
+        np.unique(group_identical_rows(X[is_common])[1], return_index=True)[1]
+    ]
+    for i in first_common_rows:
+        shared.difference_update(extract_scores(i))
+    for i, scores in exceptional.items():
+        is_unrepresented[i] = not shared.isdisjoint(scores)
+    return is_unrepresented
+
+
+def sort_rows_by_frequency(X: spmatrix) -> np.ndarray:
+    """Return the indices of the unique rows, so that the result does not depend on the order of the reads."""
+    X_unique, row_indices = group_identical_rows(X)
+    counts = np.bincount(row_indices)
+    first_rows = np.unique(row_indices, return_index=True)[1]
+
+    def get_key(i: int) -> tuple:
+        start, end = X_unique.indptr[i : i + 2]
+        return -counts[i], X_unique.indices[start:end].tolist(), X_unique.data[start:end].tolist()
+
+    return first_rows[sorted(range(len(counts)), key=get_key)]
+
+
 def extract_common_rows(X: spmatrix, coverage_sample: int) -> np.ndarray:
     """
     Return True for the reads whose scores are shared by as many reads as the minimum size of an allele.
 
     BisectingKMeans tends to divide a few exceptional reads first, which hides minor alleles.
     All the reads are used when mutations are too diverse to be represented by the common ones.
+    Reads with a score that several exceptional reads share but the common reads do not have are also regarded as common,
+    because they can be a minor allele whose reads have different errors.
     """
     _, row_indices = group_identical_rows(X)
     min_reads = max(5, int(coverage_sample * 0.5 // 100))
     is_common = np.bincount(row_indices)[row_indices] >= min_reads
     if is_common[:coverage_sample].mean() * 100 < MIN_PERCENT_OF_COMMON_READS:
         return np.full(len(is_common), True)
-    return is_common
+    return is_common | has_unrepresented_score(X, is_common, coverage_sample, min_reads)
 
 
 def determine_labels(X: spmatrix, coverage_sample: int) -> list[int]:
@@ -141,8 +179,10 @@ def determine_labels(X: spmatrix, coverage_sample: int) -> list[int]:
     is_common = is_common[:coverage_sample]
     labels[is_common] = labels_common
     if not is_common.all():
-        nearest = pairwise_distances_argmin(X[:coverage_sample][~is_common], X_common[:num_sample])
-        labels[~is_common] = labels_common[nearest]
+        # The most frequent row is selected when several rows are equally near
+        rows = sort_rows_by_frequency(X_common[:num_sample])
+        nearest = pairwise_distances_argmin(X[:coverage_sample][~is_common], X_common[rows])
+        labels[~is_common] = labels_common[rows[nearest]]
     return labels.tolist()
 
 

@@ -40,7 +40,7 @@
 
 - Reduce false alleles caused by sequencing errors. Candidates of mutations, which are used to divide reads into alleles, are now limited to those whose excess over the control cannot be explained by chance (one-sided Fisher's exact test, 0.05 / allele length for each type of mutation).
   Substitutions are evaluated for each base, so an error such as T>C is no longer reported together with a true T>G at the same position.
-  When the reads of the sample have more errors than those of the control overall, the errors of the control are increased by the ratio before the comparison.
+  When the reads of the sample have more errors than those of the control overall, the errors of the control are increased by the ratio before the comparison. This adjustment is not applied to the additional evaluation of substitutions for each base.
 
 - Fix substitutions of about 5% that were missed in some samples, and insertions next to a homopolymer that were discarded as sequencing errors even when most reads had them.
   In simulated samples with a 5% substitution (1,000 reads), the substitution was detected in 20 of 20 samples, compared with 8 of 20 in v0.9.5.
@@ -52,21 +52,22 @@
 - Fix mutations that were missed when only some of the reads of a knock-in allele have them (e.g. a substitution in 40% of the reads of a flox allele). All of these reads were reported as the same allele. **Please re-run analyses if it is important to distinguish knock-in alleles with and without additional mutations.**
   Inside the knock-in sequence and within 10 bases of the junctions of large mutations, where sequencing errors cannot be estimated from the control, only mutations in 20-80% of the reads of the allele are used to divide the reads.
 
-- Fix false alleles that lack a substitution shared by many reads (e.g. in homozygous samples). Bases misread or lost at the substitution are now regarded as sequencing errors when they are infrequent, even when they are aligned to an adjacent base.
-  Reads with the same base as the control at the substitution are included in the allele with the substitution, when most of the reads have the substitution and the reads are as rare as sequencing errors. **Therefore, a control allele of about 1% or less, depending on the error rate, is not reported in such samples.**
+- Fix false alleles that lack a substitution shared by many reads (e.g. in homozygous samples). Bases misread or lost at the substitution are now regarded as sequencing errors when they are infrequent, even when they are aligned to an adjacent base. A deletion of the substituted base in 5% or more of the reads with the substitution (15% when the substitution creates a homopolymer) is retained as a possible allele.
+  Reads with the same base as the control at the substitution are included in the allele with the substitution, when most of the reads have the substitution and the percentage of the reads can be explained by twice the average error rate of the control. **Therefore, a rare allele that lacks only one of the substitutions, including the control allele when there is only one substitution, is not reported in such samples.** The limit depends on the error rate of the reads (e.g. several percent when the error rate is high). Reads that lack two or more of the substitutions are not modified.
 
 - Fix false alleles caused by sequencing errors near an insertion or a deletion shared by many reads (e.g. in homozygous or compound heterozygous samples).
-  Reads whose sequence around the insertion or deletion is infrequent and differs by one or two bases from a much more frequent one are now assigned to the allele of the latter.
+  Reads whose sequence around the insertion or deletion is infrequent and differs by one or two bases from a much more frequent one are now assigned to the allele of the latter. Reads are not reassigned when they share a mutation too frequent to be an error (5% or more of the reads of the abundant sequence, or 15% in homopolymers).
 
-- Fix false alleles, and wrong bases in the sequences, of automatically detected large insertions.
-  The inserted sequence was taken from a single read when all the reads had different sequencing errors. It is now determined by the majority of up to 100 reads.
+- Improve the sequences of automatically detected large insertions, which reduces false alleles.
+  The inserted sequence was taken from a single read when all the reads had different sequencing errors. It is now estimated by the majority of up to 100 reads.
 
 - Fix minor alleles that were merged into a more abundant allele, because the search for the number of clusters stopped too early (e.g. an allele with a 6-base insertion next to an allele with a 5-base deletion).
-  The number of clusters is now determined from the reads that share the same mutations with several other reads, so that a few exceptional reads do not stop the search.
+  The number of clusters is now determined from the reads that share the same mutations with several other reads, so that a few exceptional reads do not stop the search. Reads with different errors are also used when several of them share a mutation that the other reads do not have.
 
 - Fix additional mutations that were missed when all the reads have another mutation in common (e.g. all the reads have a substitution, and 40% of them have one more).
 
 - Fix the report depending on the order of alleles in the FASTA file when all the reads match two or more alleles equally well. An allele that no read supports could be reported as `intact` at 100%.
+  When no read matches one of the designed alleles better than the others, these alleles are not used, and the reads are assigned to the next best allele, such as the control allele.
   A base different from both the control and the allele at the designed mutation (e.g. `C` where the control has `T` and the allele has `G`) is now included in the sequence of the allele when most of the reads of the allele have it.
 
 - Do not include the outputs of failed samples in the reports of batch mode, and analyze the remaining samples even when a sample fails on the way of saving its results.

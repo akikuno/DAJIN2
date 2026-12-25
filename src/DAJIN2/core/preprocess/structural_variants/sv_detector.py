@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import zlib
 from collections import Counter, defaultdict
 from itertools import chain
 from pathlib import Path
@@ -179,6 +180,10 @@ def remove_invalid_sv(midsv_by_label: dict[int, list[str]]) -> dict[int, list[st
     }
 
 
+def convert_to_inserted_sequence(insertion_tag: str) -> str:
+    return "".join(tag[1] for tag in insertion_tag.split("|")[:-1])
+
+
 def polish_sequence(draft: str, sequences: list[str]) -> str:
     """Correct the draft by the majority of the sequences aligned to it."""
     bases = [Counter() for _ in draft]
@@ -203,25 +208,33 @@ def polish_sequence(draft: str, sequences: list[str]) -> str:
     return "".join(polished)
 
 
-def call_consensus_insertion(insertion_tags: list[str], size: int) -> str | None:
+def select_sequences(counts: Counter) -> list[str]:
+    """Select sequences at random. The result does not depend on the order of the reads."""
+    sequences = [(zlib.crc32(f"{i}{seq}".encode()), seq) for seq, count in counts.items() for i in range(count)]
+    return [seq for _, seq in sorted(sequences)[:MAX_READS_FOR_CONSENSUS]]
+
+
+def call_consensus_insertion(insertion_tags: Counter, size: int) -> str | None:
     """
     Call the consensus of inserted sequences (e.g. "+A|+C|=G").
 
     Every read of a large insertion has sequencing errors, so that the most frequent sequence is not always correct.
     """
-    counts = Counter(tag for tag in insertion_tags if tag.count("|") == size)
+    counts = Counter({tag: count for tag, count in insertion_tags.items() if tag.count("|") == size})
     if not counts:
         return None
-    draft_tag = counts.most_common(1)[0][0]
-    *inserted, anchor = draft_tag.split("|")
-    draft = "".join(tag[1] for tag in inserted)
-    sequences = ["".join(tag[1] for tag in insertion.split("|")[:-1]) for insertion in insertion_tags]
+    draft_tag = max(counts, key=lambda tag: (counts[tag], tag))
+    draft = convert_to_inserted_sequence(draft_tag)
+    counts_sequences = Counter()
+    for tag, count in insertion_tags.items():
+        counts_sequences[convert_to_inserted_sequence(tag)] += count
+    sequences = select_sequences(counts_sequences)
     for _ in range(MAX_ITERATIONS):
         polished = polish_sequence(draft, sequences)
         if polished == draft:
             break
         draft = polished
-    return "|".join([*(f"+{base}" for base in draft), anchor])
+    return "|".join([*(f"+{base}" for base in draft), draft_tag.split("|")[-1]])
 
 
 def get_midsv_consensus_by_label(
@@ -265,18 +278,13 @@ def get_midsv_consensus_by_label(
 
     else:  # sv_type == "insertion"
         # Hold the inserted sequences only at the required positions, without holding the tags of all reads
-        insertion_tags = defaultdict(lambda: defaultdict(list))
+        insertion_tags = defaultdict(lambda: defaultdict(Counter))
         midsv_iter = (m["MIDSV"].split(",") for m in fileio.read_jsonl(path_midsv_sample))
         for label, midsv_tags in zip(labels, midsv_iter):
             for index, size in consensus_index_and_sv_size_by_label[label].items():
                 tag = midsv_tags[index]
-                if (
-                    size > 0
-                    and tag.startswith("+")
-                    and abs(tag.count("|") - size) <= size * MAX_DIFFERENCE_IN_SIZE
-                    and len(insertion_tags[label][index]) < MAX_READS_FOR_CONSENSUS
-                ):
-                    insertion_tags[label][index].append(tag)
+                if size > 0 and tag.startswith("+") and abs(tag.count("|") - size) <= size * MAX_DIFFERENCE_IN_SIZE:
+                    insertion_tags[label][index][tag] += 1
 
         consensus_insertion_by_label = defaultdict(dict)
         for label in dict.fromkeys(labels):

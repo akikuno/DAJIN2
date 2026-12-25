@@ -1,9 +1,10 @@
+from collections import Counter
+
 import pytest
 
 from DAJIN2.core.clustering.substituted_loci_handler import (
     calc_substitution_error_rates,
     extract_errors_at_substitutions,
-    extract_reversions,
     realign_around_substitutions,
     restore_reversions,
     restore_substitutions,
@@ -16,11 +17,13 @@ def create_reads(counts: dict[str, int]) -> list[dict]:
     return [{"QNAME": tag, "MIDSV": f"=G,{tag},=C,=A"} for tag, count in counts.items() for _ in range(count)]
 
 
-def restore(counts: dict[str, int], num_deletions_control: int = 1) -> set[str]:
+def restore(counts: dict[str, int], num_deletions_control: int = 1, sequence: str = "GTCA") -> set[str]:
     """Return the tags that are replaced with the substitution."""
     count_control = {"=": [100] * 4, "+": [0] * 4, "-": [num_deletions_control] * 4, "*": [0] * 4}
     reads = create_reads(counts)
-    restored = restore_substitutions(reads, extract_errors_at_substitutions(reads, MUTATION_LOCI, count_control))
+    restored = restore_substitutions(
+        reads, extract_errors_at_substitutions(reads, MUTATION_LOCI, count_control, sequence)
+    )
     assert reads == create_reads(counts)
     assert [read["QNAME"] for read in restored] == [read["QNAME"] for read in reads]
     return {
@@ -63,47 +66,51 @@ def test_deletions_as_frequent_as_in_the_control_are_not_restored():
     assert restore(counts, num_deletions_control=10) == set()
 
 
+def test_deletions_are_restored_more_strictly_unless_the_substitution_creates_a_homopolymer():
+    counts = {"*TG": 180, "-T": 20}
+    assert restore(counts, sequence="GTCA") == {"-T"}
+    assert restore(counts, sequence="ATCA") == set()
+    assert restore({"*TG": 192, "-T": 8}, sequence="ATCA") == {"-T"}
+
+
 def test_longer_deletions_are_not_restored():
     reads = [{"MIDSV": "=G,*TG,=C,=A"}] * 90 + [{"MIDSV": "=G,-T,-C,=A"}] * 10
     count_control = {"=": [100] * 4, "+": [0] * 4, "-": [0] * 4, "*": [0] * 4}
 
-    assert extract_errors_at_substitutions(reads, MUTATION_LOCI, count_control) == {}
+    assert extract_errors_at_substitutions(reads, MUTATION_LOCI, count_control, "GTCA") == {}
     assert restore_substitutions(reads, {}) == reads
 
 
 def test_calc_substitution_error_rates():
-    rates = calc_substitution_error_rates(["=G,=G,*TC,+A|=G", "=G,*GT,=T,-G"])
-    assert rates == {"*TC": 0.5, "*GT": 0.25}
+    count_control = {"=": [98, 100, 100, 50], "+": [0] * 4, "-": [0] * 4, "*": [2, 0, 0, 50]}
+    midsvs = ["*GA,=T,=C,*GT"] * 2 + ["=G,=T,=C,*GT"] * 48 + ["=G,=T,=C,=G"] * 50
+    # The last base is a variant of the control, not errors
+    assert calc_substitution_error_rates(midsvs, count_control, "GTCG") == {"*GA": 0.02}
 
 
 @pytest.mark.parametrize(
     "num_original, num_substituted, expected",
     [
-        (10, 990, True),  # As frequent as the errors
-        (50, 950, False),  # Too frequent
-        (10, 9, False),  # Most of the reads do not have the substitution
+        (10, 990, 0),  # As frequent as the errors
+        (50, 950, 50),  # Too frequent
+        (10, 9, 10),  # Most of the reads do not have the substitution
     ],
 )
-def test_extract_reversions(num_original, num_substituted, expected):
+def test_reversions_as_frequent_as_errors_are_restored(num_original, num_substituted, expected):
     reads = create_reads({"*TG": num_substituted, "=T": num_original})
-    reversions = extract_reversions(reads, MUTATION_LOCI, {"*GT": 0.01})
-    assert reversions == ({1: {"=T": "*TG"}} if expected else {})
-    assert extract_reversions(reads, MUTATION_LOCI, {}) == {}
+    restored = restore_reversions(reads, MUTATION_LOCI, {"*GT": 0.01})
+    assert sum("=T" in read["MIDSV"] for read in restored) == expected
+    assert reads == create_reads({"*TG": num_substituted, "=T": num_original})
+    assert restore_reversions(reads, MUTATION_LOCI, {}) == reads
 
 
-def test_restore_reversions():
-    reads = [{"MIDSV": midsv} for midsv in ["=T,=A,=C", "*TG,=A,=C", "=T,=A,*CA", "=T,=A,-C"]]
-    first, second = {0: {"=T": "*TG"}}, {2: {"=C": "*CA"}}
-    assert [r["MIDSV"] for r in restore_reversions(reads, first)] == [
-        "*TG,=A,=C",
-        "*TG,=A,=C",
-        "*TG,=A,*CA",
-        "*TG,=A,-C",
-    ]
-    # A read without any of the substitutions is derived from the control allele
-    restored = [r["MIDSV"] for r in restore_reversions(reads, first | second)]
-    assert restored == ["=T,=A,=C", "*TG,=A,*CA", "*TG,=A,*CA", "=T,=A,-C"]
-    assert restore_reversions(reads, {}) == reads
+def test_reads_without_two_substitutions_are_not_restored():
+    major, single, double, control = "*TG,=A,*CA,*GC", "=T,=A,*CA,*GC", "=T,=A,=C,*GC", "=T,=A,=C,=G"
+    counts = {major: 980, single: 8, double: 8, control: 4}
+    reads = [{"MIDSV": midsv} for midsv, count in counts.items() for _ in range(count)]
+    error_rates = dict.fromkeys(("*GT", "*AC", "*CG"), 0.02)
+    restored = restore_reversions(reads, [{"*"}, set(), {"*"}, {"*"}], error_rates)
+    assert Counter(read["MIDSV"] for read in restored) == {major: 988, double: 8, control: 4}
 
 
 def _join(*tags: str) -> str:
@@ -142,5 +149,8 @@ def test_realign_around_substitutions(tags_control, substitution, tags_error, ex
         return {read["MIDSV"] for read in realigned[-num_errors:]}
 
     assert realign(980, 20, 0) == {_join(*expected)}
+    # Frequent sequences can be a minor allele, except for the loss of the substituted base
+    if expected != substitution:
+        assert realign(900, 100, 0) == {_join(*tags_error)}
     # The substitution is too rare to explain the errors
     assert realign(10, 20, 970) == {_join(*tags_error)}

@@ -93,3 +93,20 @@ def test_replacements_depend_on_the_frequency_and_the_distance():
 def test_sequences_equally_similar_to_two_alleles_are_kept():
     counts = Counter({"GACA": 100, "GATA": 100, "GAGA": 1})
     assert find_replacements(counts, "GAAA") == {}
+
+
+def test_sequences_that_share_a_supported_mutation_are_kept():
+    """Reads of a minor allele can have different errors, so that each sequence is infrequent."""
+    major, minor = "GACATCAGCTGA", "GACATGAGCTGA"
+    errors = [minor[:i] + "T" + minor[i + 1 :] for i in (0, 1, 2, 8, 11)]
+    counts = Counter({major: 900} | dict.fromkeys(errors, 18))
+    assert find_replacements(counts, "GACA") == {}
+    counts = Counter({major: 900} | dict.fromkeys(errors, 2))
+    assert find_replacements(counts, "GACA") == dict.fromkeys(errors, major)
+
+
+def test_minor_alleles_with_diverse_errors_are_kept():
+    major, minor = _deletions(18, 19, 20), _deletions(18, 19, 20) | {23: "*AC"}
+    errors = [minor | {i: f"-{CONTROL[i]}"} for i in (11, 14, 27, 29, 30)]
+    reads = _reads((180, major), *((4, changes) for changes in errors))
+    assert correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL) == reads

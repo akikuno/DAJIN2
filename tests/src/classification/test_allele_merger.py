@@ -108,8 +108,9 @@ def test_control_is_kept_when_all_reads_are_ties():
 
 
 def test_reads_are_not_lost_when_all_of_them_are_ties():
-    scores = [s for i in range(10) for s in _scores(f"read{i}", a=9, b=9)]
-    assert _count_reads(scores) == ({"a": 10}, 0)
+    for order in ("ab", "ba"):
+        scores = [s for i in range(10) for s in _scores(f"read{i}", **dict.fromkeys(order, 9))]
+        assert _count_reads(scores) == ({"a": 10}, 0)
 
 
 def test_undetermined_reads_are_counted_for_each_combination_of_alleles():
@@ -122,3 +123,11 @@ def test_undetermined_reads_are_counted_for_each_combination_of_alleles():
     determined, undetermined = split_undetermined_reads(scores)
     assert [score["QNAME"] for score in determined] == ["read0"]
     assert undetermined == {("a", "b"): 2, ("b", "c"): 1, ("a", "b", "c"): 1}
+
+
+def test_similar_alleles_without_their_own_reads_do_not_depend_on_the_order():
+    """Reads equally similar to two designed alleles are assigned to the control in any order of the alleles."""
+    for order in (("control", "a", "b"), ("control", "b", "a"), ("a", "b", "control")):
+        reads = [{"control": 8, "a": 9, "b": 9}] * 20
+        scores = [s for i, r in enumerate(reads) for s in _scores(f"read{i}", **{a: r[a] for a in order})]
+        assert _count_reads(scores) == ({"control": 20}, 0)

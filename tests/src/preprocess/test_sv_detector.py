@@ -96,12 +96,25 @@ def test_call_consensus_insertion():
         reads.append("".join(read))
     tags = [_to_insertion_tag(read) for read in reads if read != truth]
     size = Counter(tag.count("|") for tag in tags).most_common(1)[0][0]
-    assert call_consensus_insertion(tags, size) == _to_insertion_tag(truth)
+    assert call_consensus_insertion(Counter(tags), size) == _to_insertion_tag(truth)
+    assert call_consensus_insertion(Counter(reversed(tags)), size) == _to_insertion_tag(truth)
 
 
 def test_call_consensus_insertion_of_identical_reads():
-    assert call_consensus_insertion([_to_insertion_tag("ACGT", "-G")] * 3, 4) == _to_insertion_tag("ACGT", "-G")
-    assert call_consensus_insertion([], 4) is None
+    assert call_consensus_insertion(Counter({_to_insertion_tag("ACGT", "-G"): 3}), 4) == _to_insertion_tag(
+        "ACGT", "-G"
+    )
+    assert call_consensus_insertion(Counter(), 4) is None
+
+
+def test_consensus_insertion_exists_when_other_lengths_are_abundant():
+    """The draft is selected from all reads, not from those in the first part of the file."""
+    counts = Counter({_to_insertion_tag("A" * i + "C" * (100 - i)): 1 for i in range(50)})
+    counts.update({_to_insertion_tag("ACGT" * 24): 1000})
+    assert call_consensus_insertion(counts, 100) is not None
+    assert call_consensus_insertion(Counter(dict(reversed(counts.items()))), 100) == call_consensus_insertion(
+        counts, 100
+    )
 
 
 @pytest.mark.parametrize(

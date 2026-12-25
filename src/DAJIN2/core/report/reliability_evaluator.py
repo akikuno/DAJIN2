@@ -195,10 +195,11 @@ def count_reads_with_sequences(midsvs: Iterable[str], pairs: set[tuple[str, str]
     for midsv in midsvs:
         read = convert_midsv_to_sequence(midsv)
         for (mutated, original), count in counts.items():
-            if mutated in read:
-                count[0] += 1
-            elif original in read:
+            # The allele does not have the original sequence. Reads with both have a similar sequence at another locus
+            if original in read:
                 count[1] += 1
+            elif mutated in read:
+                count[0] += 1
     return counts
 
 
@@ -244,6 +245,10 @@ def calc_percents_of_reads_with_mutation(
 ###########################################################
 
 
+def count_known_bases(sequence: str) -> int:
+    return len(sequence) - sequence.count("N")
+
+
 def find_parents_of_chimeras(sequences: dict[int, str], read_numbers: dict[int, int]) -> dict[int, tuple[int, int]]:
     """
     Find two more abundant alleles whose first and second parts compose each allele.
@@ -260,6 +265,7 @@ def find_parents_of_chimeras(sequences: dict[int, str], read_numbers: dict[int, 
             (first, second)
             for first, second in permutations(abundant, 2)
             if prefixes[first] + suffixes[second] >= len(sequence) + MIN_OVERLAP
+            and count_known_bases(sequence[len(sequence) - suffixes[second] : prefixes[first]]) >= MIN_OVERLAP
         ]
         if candidates:
             parents[label] = max(candidates, key=lambda pair: sum(read_numbers[other] for other in pair))

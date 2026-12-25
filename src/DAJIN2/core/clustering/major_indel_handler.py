@@ -23,6 +23,7 @@ MAX_DISTANCE = 2
 MAX_RATIO_OF_ERRORS = 0.03
 MAX_RATIO_OF_HOMOPOLYMER_ERRORS = 0.15  # The length of a homopolymer is frequently misread
 MIN_LENGTH_OF_HOMOPOLYMER = 3
+MIN_RATIO_OF_SUPPORTED_MUTATIONS = 0.05  # The sum of the reads that have the mutation and any other errors
 
 
 def count_indels(reads: list[dict]) -> tuple[Counter, Counter]:
@@ -69,6 +70,41 @@ def differs_in_homopolymer(sequence: str, other: str) -> bool:
     )
 
 
+def is_homopolymer_error(sequence: str, position: int, base: str) -> bool:
+    """Return True when the insertion or deletion of the base at the position changes the length of a homopolymer."""
+    start = end = position
+    while start > 0 and sequence[start - 1] == base:
+        start -= 1
+    while end < len(sequence) and sequence[end] == base:
+        end += 1
+    return end - start >= MIN_LENGTH_OF_HOMOPOLYMER
+
+
+def retain_supported_mutations(replacements: dict[str, str], counts: Counter) -> dict[str, str]:
+    """
+    Exclude the sequences with a mutation that is too frequent to be an error.
+
+    Reads of a minor allele can have different errors, so that each sequence is infrequent but they share a mutation.
+    """
+    mutations = {}
+    num_reads = Counter()
+    for sequence, other in replacements.items():
+        mutations[sequence] = set()
+        for tag, position, position_sequence in Levenshtein.editops(other, sequence):
+            base = other[position] if tag == "delete" else sequence[position_sequence]
+            is_homopolymer = tag != "replace" and is_homopolymer_error(other, position, base)
+            mutations[sequence].add((other, tag, position, base, is_homopolymer))
+        num_reads.update(dict.fromkeys(mutations[sequence], counts[sequence]))
+
+    supported = {
+        mutation
+        for mutation, count in num_reads.items()
+        if count / counts[mutation[0]]
+        >= (MAX_RATIO_OF_HOMOPOLYMER_ERRORS if mutation[-1] else MIN_RATIO_OF_SUPPORTED_MUTATIONS)
+    }
+    return {sequence: other for sequence, other in replacements.items() if supported.isdisjoint(mutations[sequence])}
+
+
 def find_replacements(counts: Counter, sequence_reference: str) -> dict[str, str]:
     """Return {infrequent sequence: similar and much more frequent sequence}."""
     ranked = sorted(counts, key=lambda sequence: (-counts[sequence], sequence))
@@ -91,7 +127,7 @@ def find_replacements(counts: Counter, sequence_reference: str) -> dict[str, str
         nearest = [other for other, distance in distances.items() if distance == min(distances.values())]
         if len(nearest) == 1:
             replacements[sequence] = nearest[0]
-    return replacements
+    return retain_supported_mutations(replacements, counts)
 
 
 def correct_alignments(alignments: list[tuple[str, ...]], sequence_reference: str) -> list[tuple[str, ...]]:

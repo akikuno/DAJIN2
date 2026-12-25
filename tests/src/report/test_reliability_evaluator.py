@@ -136,3 +136,28 @@ def test_find_parents_of_chimeras():
     # An allele is not derived from less abundant alleles
     read_numbers = {1: 5, 2: 80, 3: 100, 4: 4, 5: 3}
     assert 3 not in reliability_evaluator.find_parents_of_chimeras(sequences, read_numbers)
+
+
+def test_reads_with_the_original_sequence_are_not_counted_as_mutated():
+    """The mutated sequence can be found at another locus."""
+    original, mutated = "GATTACAGATCCGT", "GATTACTGATCCGT"
+    allele, control = CONTROL[:200] + mutated + CONTROL[200:], CONTROL[:200] + original + CONTROL[200:]
+    decoy = mutated + CONTROL[200:214]
+    reads = [_to_midsv(control + CONTROL[180:200] + decoy)] * 9 + [_to_midsv(allele)]
+    percents = reliability_evaluator.calc_percents_of_reads_with_mutation({1: allele}, control, reads, reads[:9])
+    assert percents == {1: (10.0, 0.0)}
+
+
+def test_unknown_bases_are_not_evidence_of_chimeras():
+    unknown = "N" * 40
+    left = CONTROL[:100] + "GATTACA" + CONTROL[100:180] + unknown + CONTROL[220:]
+    right = CONTROL[:180] + unknown + CONTROL[220:300] + "CCTTGGA" + CONTROL[300:]
+    chimera = CONTROL[:100] + "GATTACA" + CONTROL[100:180] + unknown + CONTROL[220:300] + "CCTTGGA" + CONTROL[300:]
+    read_numbers = {1: 100, 2: 80, 3: 5}
+    sequences = {1: left, 2: right, 3: chimera}
+    assert reliability_evaluator.find_parents_of_chimeras(sequences, read_numbers) == {3: (1, 2)}
+    # The overlap consists only of unknown bases
+    assert chimera[187:227] == unknown
+    first, second = (chimera[:i] + ("A" if chimera[i] == "T" else "T") + chimera[i + 1 :] for i in (227, 186))
+    sequences = {1: first, 2: second, 3: chimera}
+    assert reliability_evaluator.find_parents_of_chimeras(sequences, read_numbers) == {}

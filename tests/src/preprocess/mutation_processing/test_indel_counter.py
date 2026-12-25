@@ -214,11 +214,25 @@ def _indels(percent: float, mutations: dict[int, float], length: int = 1000) -> 
 
 
 def test_error_ratios_are_not_affected_by_mutations():
-    ratios = calc_error_ratios(_indels(1.6, dict.fromkeys(range(200), 50)), _indels(0.8, {500: 10}))
-    assert ratios == pytest.approx({"+": 2.0, "-": 2.0, "*": 2.0})
+    sample = _indels(1.6, dict.fromkeys(range(200), 50))
+    ratios = calc_error_ratios(sample, _indels(0.8, {500: 10}), coverage_control=10_000)
+    assert ratios == pytest.approx({"+": 2.0, "-": 2.0, "*": 2.0}, rel=0.01)
 
 
-def test_error_ratios_are_one_when_the_sample_has_fewer_errors_or_the_control_has_no_errors():
-    assert calc_error_ratios(_indels(0.5, {}), _indels(1.0, {})) == {"+": 1.0, "-": 1.0, "*": 1.0}
-    assert calc_error_ratios(_indels(0.5, {}), _indels(0.0, {})) == {"+": 1.0, "-": 1.0, "*": 1.0}
-    assert calc_error_ratios(_indels(0.5, {}, 0), _indels(0.0, {}, 0)) == {"+": 1.0, "-": 1.0, "*": 1.0}
+@pytest.mark.parametrize(
+    "sample, control",
+    [(_indels(0.5, {}), _indels(1.0, {})), (_indels(0.5, {}, 0), _indels(0.0, {}, 0))],
+)
+def test_error_ratios_are_not_less_than_one(sample, control):
+    assert calc_error_ratios(sample, control, coverage_control=1000) == {"+": 1.0, "-": 1.0, "*": 1.0}
+
+
+def test_error_ratios_are_moderate_when_the_control_has_few_errors():
+    """The ratio does not change abruptly between no error and an error in the control."""
+    sample = _indels(0.1, {})
+    ratios = [
+        calc_error_ratios(sample, _indels(0.0, dict.fromkeys(range(num), 0.1)), coverage_control=1000)["*"]
+        for num in (0, 1, 5)
+    ]
+    assert ratios == sorted(ratios, reverse=True)
+    assert ratios[0] < ratios[-1] * 1.3
