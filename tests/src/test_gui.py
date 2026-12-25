@@ -54,6 +54,27 @@ def test_uploaded_files_with_the_same_saved_name_are_rejected(tmp_path):
     assert (tmp_path / "lane_1.fa").read_text() == "lane 1.fa"
 
 
+@pytest.mark.parametrize(
+    "filename, expected",
+    [
+        ("sample.fastq.gz", "sample.fastq.gz"),
+        ("試料.fastq", "upload.fastq"),
+        ("試料.FASTQ.GZ", "upload.FASTQ.GZ"),
+        ("試料1.fq", "1.fq"),
+        ("解析.xlsx", "upload.xlsx"),
+    ],
+)
+def test_extensions_of_uploaded_files_are_kept(filename, expected):
+    assert gui.convert_to_safe_filename(filename) == expected
+
+
+def test_too_long_project_name_is_rejected_with_an_explanation(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    response = gui.app.test_client().post("/submit", data={"name": "a" * 300})
+    assert response.status_code == 400
+    assert "too long" in response.get_json()["error"]
+
+
 def test_open_browser_uses_webbrowser_outside_wsl(monkeypatch):
     opened_urls = []
 

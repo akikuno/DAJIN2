@@ -66,9 +66,9 @@ def convert_input_paths_to_posix(sample: str, control: str, allele: str) -> tupl
     return sample, control, allele
 
 
-def create_temporal_directory(name: str, control_name: str) -> Path:
+def create_temporal_directory(name: str) -> Path:
     tempdir = Path(config.TEMP_ROOT_DIR, name)
-    Path(tempdir, "cache", ".igvjs", control_name).mkdir(parents=True, exist_ok=True)
+    Path(tempdir, "cache").mkdir(parents=True, exist_ok=True)
 
     return tempdir
 
@@ -89,7 +89,7 @@ class FormattedInputs:
 
 
 def format_inputs(arguments: dict) -> FormattedInputs:
-    tempdir = create_temporal_directory(arguments["name"], arguments["control"])
+    tempdir = create_temporal_directory(arguments["name"])
     path_sample, path_control, path_allele, threads, genome_coordinates, uuid = parse_arguments(arguments, tempdir)
     path_sample, path_control, path_allele = convert_input_paths_to_posix(path_sample, path_control, path_allele)
     sample_name = fastx_handler.extract_filename(path_sample)

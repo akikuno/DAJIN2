@@ -34,6 +34,9 @@ def update_threads(threads: int) -> int:
 ########################################################################
 
 
+MAX_BYTES_OF_DIRECTORY_NAME = 255  # The limit of common file systems
+
+
 def split_name(name: str) -> list[str]:
     """Split an output name into directory names. Backslashes are also separators for Windows."""
     return name.replace("\\", "/").rstrip("/").split("/")
@@ -45,6 +48,9 @@ def validate_name(name: str) -> None:
     An existing directory of the same name is deleted before the analysis,
     so names such as "..", ".", and absolute paths must not be accepted.
     """
+    if not isinstance(name, str):
+        raise ValueError(f"Invalid name: {name!r}. The name must be text.")
+
     message = (
         f"Invalid name: {name!r}. The name is an output directory inside {config.DAJIN_RESULTS_DIR}, "
         "so absolute paths, names starting with '.', and symbolic links are not accepted."
@@ -52,6 +58,8 @@ def validate_name(name: str) -> None:
     is_unsafe = any(not directory.strip() or directory.strip().startswith(".") for directory in split_name(name))
     if is_unsafe or PureWindowsPath(name).drive or "\0" in name:
         raise ValueError(message)
+    if any(len(os.fsencode(directory)) > MAX_BYTES_OF_DIRECTORY_NAME for directory in split_name(name)):
+        raise ValueError(f"The name is too long (more than {MAX_BYTES_OF_DIRECTORY_NAME} bytes): {name!r}")
 
     # The roots can be symbolic links (e.g. to another disk), but links below them can lead to other directories
     for path_root in (config.DAJIN_RESULTS_DIR, config.TEMP_ROOT_DIR, config.GUI_UPLOAD_ROOT_DIR):
@@ -154,11 +162,15 @@ def validate_directory_names_are_unique(paths: Iterable[str]) -> None:
     directories = {}
     for path in sorted(set(paths)):
         name = unicodedata.normalize("NFC", extract_filename(path)).casefold()
+        if name in directories and Path(directories[name]).resolve() == Path(path).resolve():
+            raise ValueError(
+                f"'{directories[name]}' and '{path}' are the same directory. Please write its path in the same way."
+            )
         if name in directories:
             raise ValueError(
                 f"'{directories[name]}' and '{path}' are regarded as the same sample because the directory names "
-                "before the first dot are the same. Please rename one of the directories, "
-                "or use different names (-n/--name or the 'name' column) for them."
+                "before the first dot are the same. Please rename one of the directories. In a batch file, "
+                "samples in different rows can also be separated by different names in the 'name' column."
             )
         directories[name] = path
 

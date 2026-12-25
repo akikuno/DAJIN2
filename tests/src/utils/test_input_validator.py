@@ -221,6 +221,20 @@ def test_validate_name_rejects_directories_outside_results(tmp_path, monkeypatch
         input_validator.validate_name(name)
 
 
+@pytest.mark.parametrize("name", ["a" * 256, "group/" + "a" * 256, "解" * 86])
+def test_validate_name_rejects_too_long_names(tmp_path, monkeypatch, name):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="too long"):
+        input_validator.validate_name(name)
+    input_validator.validate_name(name[:-1])
+
+
+@pytest.mark.parametrize("name", [None, 1, 1.5])
+def test_validate_name_rejects_values_other_than_text(name):
+    with pytest.raises(ValueError, match="must be text"):
+        input_validator.validate_name(name)
+
+
 def test_validate_name_rejects_symbolic_link_to_outside(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "outside" / "data").mkdir(parents=True)
@@ -286,6 +300,13 @@ def test_separate_names_are_accepted():
 def test_directories_with_the_same_name_are_rejected(paths):
     with pytest.raises(ValueError, match="regarded as the same sample"):
         input_validator.validate_directory_names_are_unique(paths)
+
+
+def test_different_notations_of_a_directory_are_explained(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "run" / "barcode01").mkdir(parents=True)
+    with pytest.raises(ValueError, match="are the same directory"):
+        input_validator.validate_directory_names_are_unique(["run/barcode01", str(tmp_path / "run" / "barcode01")])
 
 
 def test_directories_with_different_names_are_accepted():

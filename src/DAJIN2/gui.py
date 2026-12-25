@@ -112,23 +112,36 @@ def find_free_port():
         return s.getsockname()[1]
 
 
+ALLOWED_EXTENSIONS = {
+    "fastq": [".fastq", ".fq", ".fastq.gz", ".fq.gz"],
+    "fasta": [".fasta", ".fa", ".fasta.gz", ".fa.gz"],
+    "bam": [".bam"],
+    "csv": [".csv"],
+    "excel": [".xlsx", ".xls"],
+    "bed": [".bed"],
+}
+
+
+def convert_to_safe_filename(filename: str) -> str:
+    """Return a file name to save an uploaded file.
+
+    `secure_filename` removes non-ASCII characters and leading dots,
+    so only the extension without its dot remains from a name written only in Japanese.
+    """
+    safe_filename = secure_filename(filename)
+    if any(f".{safe_filename}".lower() == ext for extensions in ALLOWED_EXTENSIONS.values() for ext in extensions):
+        return f"upload.{safe_filename}"
+    return safe_filename
+
+
 def validate_file(file):
     """Validate uploaded file"""
     if not file.filename:
         raise ValueError("No file selected")
 
     # Check file extension
-    allowed_extensions = {
-        "fastq": [".fastq", ".fq", ".fastq.gz", ".fq.gz"],
-        "fasta": [".fasta", ".fa", ".fasta.gz", ".fa.gz"],
-        "bam": [".bam"],
-        "csv": [".csv"],
-        "excel": [".xlsx", ".xls"],
-        "bed": [".bed"],
-    }
-
     filename = file.filename.lower()
-    for file_type, extensions in allowed_extensions.items():
+    for file_type, extensions in ALLOWED_EXTENSIONS.items():
         if any(filename.endswith(ext) for ext in extensions):
             return file_type
 
@@ -172,7 +185,7 @@ def validate_uploaded_file_names(files) -> None:
     """Raise ValueError if different files are saved with the same file name."""
     original_names = {}
     for file in files:
-        safe_filename = secure_filename(file.filename)
+        safe_filename = convert_to_safe_filename(file.filename)
         if safe_filename.lower() in original_names:
             raise ValueError(
                 f"{original_names[safe_filename.lower()]} and {file.filename} are saved as the same file name. "
@@ -185,7 +198,7 @@ def save_uploaded_files_to_directory(files, output_dir: Path) -> list[str]:
     """Save uploaded files as flat files to match DAJIN2 directory expectations."""
     saved_paths = []
     for file in files:
-        output_path = output_dir / secure_filename(file.filename)
+        output_path = output_dir / convert_to_safe_filename(file.filename)
         file.save(output_path)
         saved_paths.append(str(output_path))
 
@@ -315,7 +328,7 @@ def start_batch_analysis():
         UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
 
         # Save batch file
-        batch_filename = secure_filename(batch_file.filename)
+        batch_filename = convert_to_safe_filename(batch_file.filename)
         batch_file_path = UPLOAD_FOLDER / batch_filename
         batch_file.save(batch_file_path)
 
@@ -503,7 +516,7 @@ def start_single_analysis():
 
         # Upload a single allele file directly (DAJIN2 expects one path in the batch CSV).
         allele_file = allele_files[0]
-        allele_name = secure_filename(Path(allele_file.filename).name)
+        allele_name = convert_to_safe_filename(Path(allele_file.filename).name)
         allele_path = UPLOAD_FOLDER / allele_name
         allele_file.save(allele_path)
         PATH_ALLELE = str(allele_path)
@@ -513,7 +526,7 @@ def start_single_analysis():
         if "bed" in request.files and request.files.get("bed").filename:
             bed_file = request.files["bed"]
             bed_file = collect_valid_uploaded_files([bed_file], {"bed"}, "BED file")[0]
-            bed_name = secure_filename(Path(bed_file.filename).name)
+            bed_name = convert_to_safe_filename(Path(bed_file.filename).name)
             bed_path = Path(UPLOAD_FOLDER, bed_name)
             bed_file.save(bed_path)
             PATH_BED = str(bed_path)

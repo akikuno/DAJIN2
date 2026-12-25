@@ -53,6 +53,13 @@
 
 - Fix batch mode waiting forever, or finishing without an error, when a process is killed (e.g. due to insufficient memory).
 
+- Stop before the analysis with an explanation when the name is longer than 255 bytes, or when a batch file contains the same directory written in different ways (e.g. a relative path and an absolute path).
+  The sample and control must be different directories with different names. Upper and lower cases of directory names are not distinguished on any operating system.
+
+- Do not create empty directories outside `DAJIN_Results` when the path of the control contains `..`.
+
+- Accept files whose names are written only in non-ASCII characters (e.g. `試料.fastq`) in the GUI. The extension was lost and the analysis stopped.
+
 - Accept one analysis at a time in the GUI. Starting another analysis could mix the files and logs of the running one.
 
 ## 🚀 Performance
