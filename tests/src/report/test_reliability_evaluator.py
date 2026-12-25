@@ -288,3 +288,13 @@ def test_errors_next_to_a_shared_substitution_are_found_in_the_control():
         [control] * 92 + [error_control] * 8,
     )
     assert percents == {1: (90.0, 0.0), 2: (10.0, 8.0)}
+
+
+def test_errors_in_a_shared_insertion_do_not_lower_the_percentage():
+    """Reads with an error at one of the junctions are not counted as those of the other allele with the insertion."""
+    insertion = CONTROL[:200] + INSERTED + CONTROL[200:]
+    minor = insertion[:50] + "GATTACAG" + insertion[50:]
+    error = insertion[:202] + ("A" if insertion[202] != "A" else "C") + insertion[203:]
+    sample = [insertion] * 60 + [error] * 30 + [minor] * 10
+    percents = _calc_percents({1: insertion, 2: minor}, CONTROL, {1: 90, 2: 10}, sample, [CONTROL] * 9)
+    assert percents[1] == (100.0, 0.0)

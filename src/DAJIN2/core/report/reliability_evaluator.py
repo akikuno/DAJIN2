@@ -406,10 +406,13 @@ def calc_percents_of_reads_with_mutation(
                 alternatives[locus].add(alternative)
             if not any(mutated in sequences[other][convert_range(blocks[other], whole)] for other in abundant):
                 loci_unshared.append(locus)
+            # A part of a shared mutation does not indicate that the read is derived from the other allele
+            sequence_local = sequence[convert_range(blocks[label], whole)]
             for other in others:
-                loci[locus] |= extract_sequences_of_other_allele(
+                sequences_other = extract_sequences_of_other_allele(
                     sequences[other], blocks[other], (window, whole), sequence_control[slice(*whole)]
-                ) - {mutated}
+                )
+                loci[locus] |= {seq for seq in sequences_other if seq not in sequence_local}
         loci_by_label[label] = loci_unshared or loci_all
     if not loci:
         return {}
