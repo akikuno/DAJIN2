@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import os
 import re
-from collections import defaultdict
-from collections.abc import Iterable
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator
 from itertools import groupby, permutations
 
 from rapidfuzz.distance import Levenshtein
 
+from DAJIN2.core.clustering.homopolymer_error_handler import is_explained_by_errors
 from DAJIN2.utils import midsv_handler
 
 """
@@ -27,6 +28,7 @@ MAX_WINDOW = 20
 MARGIN = 10
 MIN_OVERLAP = 20
 MIN_RATIO_OF_PARENTS = 2
+MIN_RATIO_TO_EXPECTED = 2  # The rate of errors varies between loci
 
 
 def count_unread_bases(midsv_tags: list[str]) -> int:
@@ -528,6 +530,100 @@ def calc_percents_of_reads_with_mutation(
 
 
 ###########################################################
+# Alleles with the same sequence as the control allele
+###########################################################
+
+
+def count_errors(midsvs: Iterable[str], counts: Counter) -> Iterator[str]:
+    """Count the bases and the errors of a single base in the reads, while passing the reads through."""
+    for midsv in midsvs:
+        for base in "ACGT":
+            counts[base] += midsv.count(f"={base}")
+        counts.update(re.findall(r"\*[ACGT]{2}", midsv))
+        counts.update(re.findall(r"(?<!-[ACGT],)-[ACGT](?!,-)", midsv))
+        counts.update(re.findall(r"(?<!\|)\+[ACGT](?=\|[=*-])", midsv))
+        yield midsv
+
+
+def calc_rate_of_reversions(sequence: str, sequence_control: str, counts: Counter) -> float:
+    """Return how frequently a single error changes the allele into the control allele. It is 0 when it is impossible."""
+    editops = Levenshtein.editops(sequence, sequence_control)
+    if len(editops) != 1:
+        return 0.0
+    tag, position, position_control = editops[0]
+    if tag == "insert":
+        return counts[f"+{sequence_control[position_control]}"] / max(1, sum(counts[base] for base in "ACGT"))
+    base = sequence[position]
+    error = f"-{base}" if tag == "delete" else f"*{base}{sequence_control[position_control]}"
+    return counts[error] / max(1, counts[base])
+
+
+def count_reads_with_original_sequences(
+    reads: Iterable[tuple[str, str]],
+    loci: list[tuple[str, str, tuple[int, int]]],
+    blocks_by_allele: dict[str, list[tuple[int, int, int]]],
+) -> tuple[int, int]:
+    """Return the numbers of reads with the original sequences at all the loci, and with either of the sequences."""
+    num_original = num_evaluated = 0
+    ranges = {
+        allele: [convert_range(blocks, window) for _, _, window in loci] for allele, blocks in blocks_by_allele.items()
+    }
+    for midsv, allele in reads:
+        midsv_tags = midsv.split(",")
+        sequences = [convert_midsv_to_sequence(",".join(midsv_tags[window])) for window in ranges[allele]]
+        has_original = [original in sequence for (_, original, _), sequence in zip(loci, sequences)]
+        if all(x or mutated in sequence for x, (mutated, _, _), sequence in zip(has_original, loci, sequences)):
+            num_evaluated += 1
+            num_original += all(has_original)
+    return num_original, num_evaluated
+
+
+def evaluate_alleles_identical_to_control(
+    sequences: dict[int, str],
+    fasta_alleles: dict[str, str],
+    read_numbers: dict[int, int],
+    reads_sample: list[tuple[str, str]],
+    counts_errors: Counter,
+) -> tuple[dict[int, float], dict[int, list[int]]]:
+    """
+    Evaluate alleles that have the same sequence as the control allele and are less abundant than a mutant allele.
+
+    Return (the percentages of the sample reads that have the original sequences at the mutations of the more abundant
+    alleles, the abundant allele from which the reads can be derived). Errors in the reads of an abundant allele can
+    restore the original sequence, when the allele differs from the control only by one base. The abundant allele is also
+    returned when no reads have the original sequence, because the allele is a mixture of errors. `counts_errors` are the
+    numbers of errors in the control reads.
+    """
+    sequence_control = fasta_alleles["control"]
+    percents, original_alleles = {}, {}
+    for label, sequence in sequences.items():
+        abundant = [other for other in sequences if read_numbers[other] > read_numbers[label]]
+        loci_by_allele = {
+            other: [(mutated, original, whole) for mutated, original, _, whole in specific]
+            for other in abundant
+            if (specific := extract_specific_sequences(sequence_control, sequences[other]))
+        }
+        if sequence != sequence_control or not loci_by_allele:
+            continue
+        blocks_by_allele = {
+            allele: extract_matches(sequence_control, sequence_allele.upper())
+            for allele, sequence_allele in fasta_alleles.items()
+        }
+        loci = [locus for loci_other in loci_by_allele.values() for locus in loci_other]
+        num_original, num_evaluated = count_reads_with_original_sequences(reads_sample, loci, blocks_by_allele)
+        if not num_evaluated:
+            continue
+        percents[label] = round(num_original / num_evaluated * 100, 1)
+        for other in loci_by_allele:
+            rate = calc_rate_of_reversions(sequences[other], sequence_control, counts_errors) * MIN_RATIO_TO_EXPECTED
+            if read_numbers[label] <= read_numbers[other] * MAX_RATIO and is_explained_by_errors(
+                num_original, num_evaluated, rate
+            ):
+                original_alleles.setdefault(label, []).append(other)
+    return percents, original_alleles
+
+
+###########################################################
 # PCR chimeras
 ###########################################################
 
@@ -582,13 +678,16 @@ def evaluate_reliability(
     }
     original_alleles = find_original_alleles(sequences, read_numbers, labels_control)
     parents = find_parents_of_chimeras(sequences, read_numbers)
+    reads_sample = [(read["MIDSV"], read["ALLELE"]) for read in result_sample]
+    counts_errors = Counter()
     percents_mutation = calc_percents_of_reads_with_mutation(
-        sequences,
-        fasta_alleles,
-        read_numbers,
-        ((read["MIDSV"], read["ALLELE"]) for read in result_sample),
-        midsvs_control,
+        sequences, fasta_alleles, read_numbers, reads_sample, count_errors(midsvs_control, counts_errors)
     )
+    percents_original, original_alleles_control = evaluate_alleles_identical_to_control(
+        sequences, fasta_alleles, read_numbers, reads_sample, counts_errors
+    )
+    percents_mutation |= {label: (percent, None) for label, percent in percents_original.items()}
+    original_alleles |= original_alleles_control
 
     def join_names(labels_joined: Iterable[int], separator: str) -> str:
         return separator.join(labels[label].capitalize() for label in labels_joined)

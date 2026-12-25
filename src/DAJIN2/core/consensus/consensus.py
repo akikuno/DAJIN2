@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import groupby
 from pathlib import Path
 
@@ -9,7 +9,7 @@ from DAJIN2.core.consensus.sv_annotator import annotate_insertions_within_deleti
 from DAJIN2.utils import fileio
 from DAJIN2.utils.allele_handler import to_allele_key
 from DAJIN2.utils.config import ConsensusKey
-from DAJIN2.utils.midsv_handler import call_sequence, is_inversion_tag
+from DAJIN2.utils.midsv_handler import call_sequence, is_inversion_tag, is_n_tag
 
 ###########################################################
 # call position weight matrix (cons_pergentage)
@@ -73,6 +73,37 @@ def call_percentage(
     return adjust_to_100_percent(cons_percentage)
 
 
+def adopt_most_common_combination(
+    cons_percentage: list[dict[str, float]], midsv_tags: list[list[str]], mutation_loci: list[set[str]]
+) -> list[dict[str, float]]:
+    """
+    Replace the tags with those of the most common reads when the combination of the most frequent tags is not more common.
+
+    Reads with different sequencing errors at the substitutions can form a cluster. No tag is found in half of the reads,
+    and the errors are regarded as the original bases, so that the cluster would be reported as an allele without the
+    substitutions, although no reads have such a sequence. `mutation_loci` are the loci at which the sample has mutations.
+    """
+    consensus = [max(percentages, key=percentages.get) for percentages in cons_percentage]
+    loci = [
+        i
+        for i, mutations in enumerate(mutation_loci)
+        if mutations and sum(tags[i] == consensus[i] for tags in midsv_tags) < len(midsv_tags) / 2
+    ]
+    combinations = Counter(tuple(tags[i] for i in loci) for tags in midsv_tags)
+    combinations = {tags: count for tags, count in combinations.items() if not any(is_n_tag(tag) for tag in tags)}
+    if not loci or not combinations:
+        return cons_percentage
+    # When two combinations are equally common, the one with more mutations is used. Few reads support the original bases
+    most_common = max(
+        combinations, key=lambda tags: (combinations[tags], sum(not tag.startswith("=") for tag in tags), tags)
+    )
+    # A combination found only in one read can have its own errors
+    if combinations[most_common] == 1:
+        return cons_percentage
+    adopted = {i: {tag: 100.0} for i, tag in zip(loci, most_common)}
+    return [adopted.get(i, percentages) for i, percentages in enumerate(cons_percentage)]
+
+
 ###########################################################
 # main
 ###########################################################
@@ -96,6 +127,10 @@ def call_consensus(
 
         midsv_tags = [cs["MIDSV"].split(",") for cs in clust]
         cons_percentage = call_percentage(midsv_tags, cons_mutation_loci, sequence)
+        path_mutation_loci = Path(tempdir, sample_name, "mutation_loci", allele_key, "mutation_loci.pickle")
+        cons_percentage = adopt_most_common_combination(
+            cons_percentage, midsv_tags, fileio.load_pickle(path_mutation_loci)
+        )
 
         cons_midsv_tag = [max(cons, key=cons.get) for cons in cons_percentage]
 

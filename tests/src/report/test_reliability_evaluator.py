@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from collections import Counter
 
 import pytest
 
@@ -370,3 +371,72 @@ def test_mutations_inside_a_shared_large_insertion(position, num_control):
     sample = [major] * 80 + [minor] * 20 + [CONTROL] * num_control
     percents = _calc_percents(sequences, CONTROL, read_numbers, sample, [CONTROL] * 9)
     assert percents[2] == (20 / (100 + num_control) * 100, None)
+
+
+def _evaluate_with_control_allele(mutant: str, num_control: int, sample: list[str], error: str, num_errors: int):
+    """The major allele has 960 reads, and `num_errors` reads of the control have the error at each of the sites."""
+    sequences = {"allele01|control|indels|96%": mutant, "allele02|control|intact|4%": CONTROL}
+    result_sample = [
+        {"LABEL": label, "ALLELE": "control", "READNUM": n, "MIDSV": _to_midsv(read)}
+        for label, n, reads in ((1, 960, sample[num_control:]), (2, num_control, sample[:num_control]))
+        for read in reads
+    ]
+    reads_control = [_to_midsv(CONTROL)] * (200 - num_errors) + [_to_midsv(error)] * num_errors
+    result = reliability_evaluator.evaluate_reliability(result_sample, sequences, {"control": CONTROL}, reads_control)
+    return [
+        result["Allele02"][key]
+        for key in (
+            "Percent of sample reads with the same mutation",
+            "Percent of control reads with the same mutation",
+            "Possible sequencing errors of",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "num_control, num_errors, expected",
+    [
+        (40, 1, [4.0, None, ""]),  # The reads are too many to be explained by errors
+        (40, 200, [4.0, None, "Allele01"]),
+        (10, 0, [1.0, None, ""]),
+    ],
+)
+def test_errors_that_restore_the_original_sequence(num_control, num_errors, expected):
+    position = CONTROL.index("G", 200)
+    mutant = CONTROL[:position] + "T" + CONTROL[position + 1 :]
+    # Two of about 100 T are misread as G in the control
+    first, second = CONTROL.index("T", 100), CONTROL.index("T", 300)
+    error = CONTROL[:first] + "G" + CONTROL[first + 1 : second] + "G" + CONTROL[second + 1 :]
+    sample = [CONTROL] * num_control + [mutant] * 960
+    assert _evaluate_with_control_allele(mutant, num_control, sample, error, num_errors) == expected
+
+
+def test_original_sequence_that_no_reads_have():
+    """The consensus of reads with different errors can be the same as the control allele."""
+    mutant = CONTROL[:200] + "GAC" + CONTROL[200:]
+    errors = [CONTROL[:200] + "GA" + CONTROL[200:]] * 20
+    assert _evaluate_with_control_allele(mutant, 20, errors + [mutant] * 960, CONTROL, 0) == [0.0, None, "Allele01"]
+
+
+@pytest.mark.parametrize(
+    "sequence, sequence_control, expected",
+    [
+        ("AATCA", "AAGCA", 0.02),  # *TG
+        ("AACA", "AAGCA", 0.001),  # +G
+        ("AAGCA", "AACA", 0.03),  # -G
+        ("AATTA", "AAGCA", 0.0),
+        ("AACA", "AACA", 0.0),
+    ],
+)
+def test_calc_rate_of_reversions(sequence, sequence_control, expected):
+    counts = dict.fromkeys("ACGT", 1000) | {"*TG": 20, "+G": 4, "-G": 30}
+    rate = reliability_evaluator.calc_rate_of_reversions(sequence, sequence_control, Counter(counts))
+    assert rate == pytest.approx(expected)
+
+
+def test_count_errors():
+    counts = Counter()
+    midsvs = ["=A,*TG,-C,=T,+G|=A,+A|+C|=T,-A,-A,=G"]
+    assert list(reliability_evaluator.count_errors(midsvs, counts)) == midsvs
+    # Insertions and deletions of two or more bases are not included
+    assert counts == {"A": 2, "C": 0, "G": 1, "T": 2, "*TG": 1, "-C": 1, "+G": 1}

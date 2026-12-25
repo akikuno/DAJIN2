@@ -32,8 +32,8 @@
 - Add six columns to `read_summary.xlsx` to help judge whether a minor allele really exists. No allele is removed by these indicators.
   - `Percent of full-length reads`: the percentage of the reads that reach within 50 bases of both ends of the allele.
   - `Percent of reads with other large mutations`: the percentage of the reads with a deletion, insertion, or inversion of 50 bases or more that the allele does not have.
-  - `Percent of sample reads with the same mutation` and `Percent of control reads with the same mutation`: how frequent the mutation of the allele is in the sample and in the control. The denominators are the reads that have the mutation, the original sequence, or the sequence of another reported allele at the locus. Mutations shared with a more abundant allele are not evaluated, if the allele has others. When alleles share a large insertion, the mutations inside it are evaluated only in the sample. The columns are empty when no reads of the control can be evaluated, which is different from 0%.
-  - `Possible sequencing errors of`: a more abundant mutant allele from which the allele differs by only one or two bases.
+  - `Percent of sample reads with the same mutation` and `Percent of control reads with the same mutation`: how frequent the mutation of the allele is in the sample and in the control. The denominators are the reads that have the mutation, the original sequence, or the sequence of another reported allele at the locus. Mutations shared with a more abundant allele are not evaluated, if the allele has others. When alleles share a large insertion, the mutations inside it are evaluated only in the sample. The columns are empty when no reads of the control can be evaluated, which is different from 0%. For an allele with the same sequence as the control allele, the column of the sample shows the percentage of the reads that have the original sequence at the mutations of the more abundant alleles.
+  - `Possible sequencing errors of`: a more abundant mutant allele from which the allele differs by only one or two bases. It is shown for an allele with the same sequence as the control allele only when its reads can be explained by errors that restore the original base, or when no reads have the original sequence.
   - `Possible PCR chimera of`: two alleles, twice or more as abundant as the allele, whose first and second parts compose it (e.g. an allele with only one of the two loxP sites).
 
 ## 🐛 Bug Fixes
@@ -57,6 +57,9 @@
 
 - Fix false alleles caused by sequencing errors near an insertion, a deletion, or substitutions within 5 bases of each other (e.g. those of a codon), when many reads share them (e.g. in homozygous or compound heterozygous samples).
   Reads whose sequence around these mutations is infrequent and differs by one or two bases from a much more frequent one are now assigned to the allele of the latter. Reads are not reassigned when they share a mutation too frequent to be an error (5% or more of the reads without it, or more than expected from the control in homopolymers). Reads that have the mutation and up to two other errors (up to 10% of the sequence around the mutations when it is longer) are counted together, and so are the reads without the mutation. The original bases at two or more of the substitutions are not corrected.
+
+- Fix false `control intact` alleles of a few percent that no reads support (e.g. in samples homozygous for the substitutions of a codon).
+  When the reads of a cluster had different sequencing errors at the mutations, the errors were regarded as the original bases. The most common sequence of the reads is now reported when less than half of the reads have the consensus base.
 
 - Improve the sequences of automatically detected large insertions, which reduces false alleles.
   The inserted sequence was taken from a single read when all the reads had different sequencing errors. It is now estimated by the majority of up to 100 reads.
