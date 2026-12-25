@@ -49,7 +49,7 @@ def extract_large_svs(midsv_tags: list[str]) -> list[tuple[str, int, int]]:
     """
 
     def get_type(tag: str) -> str:
-        if tag.startswith("-"):
+        if tag.split("|")[-1].startswith("-"):  # The first deleted base can follow an insertion (e.g. +A|-C)
             return "deletion"
         return "inversion" if midsv_handler.is_inversion_tag(tag) else ""
 
@@ -74,8 +74,9 @@ def is_similar(large_sv: tuple[str, int, int], other: tuple[str, int, int]) -> b
 
 def count_reads_with_other_large_svs(large_svs_by_read: list[list[tuple[str, int, int]]]) -> int:
     """Count reads with large mutations that are not shared by half or more of the reads of the allele."""
-    # A mutation shared by half of the reads is found in the first reads
-    candidates = {large_sv for large_svs in large_svs_by_read[:50] for large_sv in large_svs}
+    # A mutation shared by half of the reads is found in a part of the sorted mutations regardless of the order of reads
+    all_svs = sorted(large_sv for large_svs in large_svs_by_read for large_sv in large_svs)
+    candidates = set(all_svs[:: len(all_svs) // 100 + 1])
     shared = [
         candidate
         for candidate in candidates
