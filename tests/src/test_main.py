@@ -44,3 +44,88 @@ def test_create_argument_dict_keeps_the_genome_of_each_row():
     for genome in ("mm39", "hg38"):
         args = {"sample": "s", "control": "c", "allele": "a", "name": "n", "genome": genome}
         assert main.create_argument_dict(args, urls, is_control=False)["genome"] == genome
+
+
+###########################################################
+# Output directories
+###########################################################
+
+
+def _make_directories(tmp_path) -> list:
+    paths = [
+        tmp_path / "outside",
+        tmp_path / "DAJIN_Results" / "other",
+        tmp_path / "DAJIN_Results" / ".tempdir" / "other",
+    ]
+    for path in paths:
+        path.mkdir(parents=True)
+        (path / "data.txt").write_text("data")
+    return paths
+
+
+@pytest.mark.parametrize("name", ["../outside", "ABSOLUTE", ".", "..", ".tempdir"])
+@pytest.mark.parametrize("mode", ["single", "batch"])
+def test_directories_are_not_deleted_by_unsafe_names(tmp_path, monkeypatch, mode, name):
+    monkeypatch.chdir(tmp_path)
+    paths = _make_directories(tmp_path)
+    name = str(tmp_path / "outside") if name == "ABSOLUTE" else name
+    # Files are regarded as valid so that only the name can stop the analysis
+    monkeypatch.setattr(main.input_validator, "validate_files", lambda *args: None)
+
+    with pytest.raises(ValueError, match="Invalid name"):
+        if mode == "single":
+            main.execute_single_mode({"sample": "s", "control": "c", "allele": "a", "name": name, "debug": False})
+        else:
+            # The first record is valid, but nothing must be deleted before all the names are validated
+            (tmp_path / "batch.csv").write_text(f"sample,control,allele,name\ns,c,a,other\ns,c,a,{name}\n")
+            main.execute_batch_mode({"file": "batch.csv", "threads": 1, "debug": False, "no_filter": False})
+
+    assert all((path / "data.txt").exists() for path in paths)
+
+
+def test_remove_previous_results_removes_only_the_given_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths = _make_directories(tmp_path)
+    for path in (tmp_path / "DAJIN_Results" / "target", tmp_path / "DAJIN_Results" / ".tempdir" / "target"):
+        path.mkdir()
+
+    main.remove_previous_results("target")
+
+    assert not (tmp_path / "DAJIN_Results" / "target").exists()
+    assert not (tmp_path / "DAJIN_Results" / ".tempdir" / "target").exists()
+    assert all((path / "data.txt").exists() for path in paths)
+
+
+def test_batch_mode_deletes_nothing_when_output_directories_overlap(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths = _make_directories(tmp_path)
+    (tmp_path / "batch.csv").write_text("sample,control,allele,name\ns,c,a,other\ns,c,a,other/\n")
+
+    with pytest.raises(ValueError, match="same output directory"):
+        main.execute_batch_mode({"file": "batch.csv", "threads": 1, "debug": False, "no_filter": False})
+
+    assert all((path / "data.txt").exists() for path in paths)
+
+
+@pytest.mark.parametrize("missing", ["sample", "allele", "bed"])
+@pytest.mark.parametrize("mode", ["single", "batch"])
+def test_previous_results_are_kept_when_inputs_are_invalid(tmp_path, monkeypatch, mode, missing):
+    monkeypatch.chdir(tmp_path)
+    paths = _make_directories(tmp_path)
+    (tmp_path / "reads").mkdir()
+    (tmp_path / "reads" / "reads.fa").write_text(">read\nACGT\n")
+    (tmp_path / "allele.fa").write_text(">control\nACGT\n")
+    (tmp_path / "region.bed").write_text("chr1\t0\t4\tmm39\t0\t+\n")
+    inputs = {"sample": "reads", "allele": "allele.fa", "bed": "region.bed"} | {missing: f"missing.{missing}"}
+
+    with pytest.raises((FileNotFoundError, ValueError)):
+        if mode == "single":
+            arguments = {"control": "reads", "name": "other", "debug": False, "genome": "", "threads": 1}
+            arguments |= {"sample": inputs["sample"], "allele": inputs["allele"], "genome_coordinate": inputs["bed"]}
+            main.execute_single_mode(arguments)
+        else:
+            row = f"{inputs['sample']},reads,{inputs['allele']},other,{inputs['bed']}"
+            (tmp_path / "batch.csv").write_text(f"sample,control,allele,name,bed\n{row}\n")
+            main.execute_batch_mode({"file": "batch.csv", "threads": 1, "debug": False, "no_filter": False})
+
+    assert all((path / "data.txt").exists() for path in paths)

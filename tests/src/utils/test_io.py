@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from src.DAJIN2.utils import fileio
@@ -130,3 +131,15 @@ def test_load_batchfile_keeps_records_with_empty_optional_columns(tmp_path):
     records = fileio.load_batchfile(str(path_batch))
 
     assert [(record["sample"], record["genome"]) for record in records] == [("s1", "mm39"), ("s2", None)]
+
+
+@pytest.mark.parametrize("extension", ["csv", "xlsx"])
+def test_load_batchfile_keeps_numeric_names_as_text(tmp_path, extension):
+    path_batch = tmp_path / f"batch.{extension}"
+    df = pd.DataFrame({"sample": ["s1", "s2", "s3"], "name": ["001", 123, "study"], "genome": ["mm39", None, None]})
+    df.to_csv(path_batch, index=False) if extension == "csv" else df.to_excel(path_batch, index=False)
+
+    records = fileio.load_batchfile(str(path_batch))
+
+    assert [record["name"] for record in records] == ["001", "123", "study"]
+    assert [record["genome"] for record in records] == ["mm39", None, None]

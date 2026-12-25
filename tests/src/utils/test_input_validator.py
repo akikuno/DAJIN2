@@ -186,3 +186,78 @@ def test_validate_bed_file_accepts_double_suffix_recognition(tmp_path, monkeypat
     bed_path = tmp_path / "double.suffix.name.bed.gz"
     bed_path.write_text("# dummy\n", encoding="utf-8")
     assert input_validator.validate_bed_file(str(bed_path)) is None
+
+
+###########################################################
+# validate_name
+###########################################################
+
+
+@pytest.mark.parametrize("name", ["Results", "my sample", "v1.0", "解析1", "group/sample", "Results/", "a..b"])
+def test_validate_name_accepts_directories_inside_results(tmp_path, monkeypatch, name):
+    monkeypatch.chdir(tmp_path)
+    input_validator.validate_name(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "", " ", ".", "..", "../outside", "a/../../outside", "a/..", "/", "/tmp/outside", "a//b", ".tempdir",
+        ".gui_upload/a", " ..", "..\\outside", "a\\..\\..\\outside", "C:\\outside", "C:outside", "\\\\server\\share", "a\0b",
+    ],
+)  # fmt: skip
+def test_validate_name_rejects_directories_outside_results(tmp_path, monkeypatch, name):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="Invalid name"):
+        input_validator.validate_name(name)
+
+
+def test_validate_name_rejects_symbolic_link_to_outside(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "outside" / "data").mkdir(parents=True)
+    (tmp_path / "DAJIN_Results").mkdir()
+    (tmp_path / "DAJIN_Results" / "link").symlink_to(tmp_path / "outside")
+    for name in ("link", "link/data"):
+        with pytest.raises(ValueError, match="Invalid name"):
+            input_validator.validate_name(name)
+
+
+def test_validate_name_accepts_results_directory_on_another_disk(tmp_path, monkeypatch):
+    (tmp_path / "disk").mkdir()
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "DAJIN_Results").symlink_to(tmp_path / "disk")
+    monkeypatch.chdir(tmp_path / "work")
+    input_validator.validate_name("Results")
+
+
+@pytest.mark.parametrize("directory", ["", ".tempdir", ".gui_upload"])
+def test_validate_name_rejects_symbolic_links_in_all_output_directories(tmp_path, monkeypatch, directory):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "DAJIN_Results" / directory
+    (root / "other").mkdir(parents=True)
+    (tmp_path / "outside").mkdir()
+    (root / "group").symlink_to(tmp_path / "outside")
+    (root / "link").symlink_to(root / "other")
+    for name in ("group", "group/sample", "link", "link/sample"):
+        with pytest.raises(ValueError, match="Invalid name"):
+            input_validator.validate_name(name)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        {"Run", "Run/"},
+        {"Study", "study"},
+        {"a/b", "a\\b"},
+        {"\u304c", "\u304b\u3099"},
+        {"group", "group/sample"},
+        {"a", "A/b/c"},
+    ],
+)
+def test_overlapping_names_are_rejected(names):
+    with pytest.raises(ValueError, match="same output directory|is inside that of"):
+        input_validator.validate_names_do_not_overlap(names)
+
+
+def test_separate_names_are_accepted():
+    input_validator.validate_names_do_not_overlap({"group/sample1", "group/sample2", "group1", "sample1"})

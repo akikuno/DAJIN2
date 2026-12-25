@@ -264,7 +264,7 @@ Options:
 -c, --control            Specify the path to the directory containing a control FASTQ/FASTA/BAM file.
 -s, --sample             Specify the path to the directory containing a sample FASTQ/FASTA/BAM file.
 -a, --allele             Specify the path to the FASTA file.
--n, --name (Optional)    Set the output directory name. Default: 'Results'.
+-n, --name (Optional)    Set the output directory name inside `DAJIN_Results`. An existing directory of the same name is replaced. Default: 'Results'.
 -b, --bed (Optional)     Specify the path to a BED6 file containing genomic coordinates. Default: '' (empty string).
 -g, --genome (Optional)  Specify the reference UCSC genome ID (e.g., hg38, mm39). Default: '' (empty string).
 -t, --threads (Optional) Set the number of threads. Default: 1.
@@ -378,6 +378,8 @@ When executed, your default web browser will open and display the following GUI 
 
 > [!NOTE]
 > If the browser does not launch automatically, please open your browser manually and navigate to `http://localhost:{PORT}/`.
+>
+> The GUI can be opened only on the computer where `DAJIN2 gui` is running. To use it on a remote computer, forward the port with SSH (e.g., `ssh -L {PORT}:localhost:{PORT} user@remote`), and open the same URL.
 
 ### Single Sample Analysis via GUI
 

@@ -453,8 +453,8 @@
 
                 if (!projectName) {
                     errors.push('Project Name is required.');
-                } else if (!/^[A-Za-z0-9._-]+$/.test(projectName)) {
-                    errors.push('Project Name can contain only letters, numbers, underscores, hyphens, and dots.');
+                } else if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(projectName)) {
+                    errors.push('Project Name can contain only letters, numbers, underscores, hyphens, and dots, and cannot start with a dot.');
                 }
 
                 if (!sampleFiles.length) {

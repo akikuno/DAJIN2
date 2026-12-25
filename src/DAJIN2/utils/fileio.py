@@ -80,7 +80,7 @@ def read_xlsx(file_path: str | Path) -> list[dict[str, str]]:
     """
     Load data from an Excel file, stripping whitespace.
     """
-    df = pd.read_excel(file_path)
+    df = pd.read_excel(file_path, dtype=str)  # Keep names such as "001" as they are
     return _clean_dataframe(df).to_dict(orient="records")
 
 
@@ -89,7 +89,7 @@ def read_csv(file_path: str | Path) -> list[dict[str, str]]:
     Load data from a CSV file with BOM handling, stripping whitespace.
     """
     # Remove BOM if present (utf-8-sig handles BOM automatically)
-    df = pd.read_csv(file_path, encoding="utf-8-sig")
+    df = pd.read_csv(file_path, encoding="utf-8-sig", dtype=str)  # Keep names such as "001" as they are
     return _clean_dataframe(df).to_dict(orient="records")
 
 
