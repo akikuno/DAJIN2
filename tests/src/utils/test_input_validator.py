@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import ssl
 from pathlib import Path
+from urllib.error import URLError
 
 import pytest
 
@@ -83,17 +85,27 @@ def test_fasta_without_error():
 # validate URL
 ###############################################################################
 
-server_lists = {
-    "gggenome": [
-        "https://gggenome.dbcls.jp/",
-    ],
-    "goldenpath": [
-        "https://hgdownload.cse.ucsc.edu/goldenPath",
-        "https://hgdownload.soe.ucsc.edu/goldenPath",
-    ],
-}
 
-available_servers = {key: input_validator.get_first_available_url(key, urls) for key, urls in server_lists.items()}
+def test_fetch_html_verifies_ssl_certificates(monkeypatch):
+    """A server whose certificate cannot be verified is regarded as unavailable."""
+    calls = []
+
+    def fake_urlopen(url, **kwargs):
+        calls.append(kwargs)
+        raise URLError(ssl.SSLCertVerificationError("certificate verify failed"))
+
+    monkeypatch.setattr(input_validator, "urlopen", fake_urlopen)
+    monkeypatch.setattr(input_validator.time, "sleep", lambda seconds: None)
+
+    assert input_validator.fetch_html("https://example.com", retries=2) == ""
+    assert calls == [{"timeout": 10}] * 2  # No context that disables the verification
+
+
+def test_get_first_available_url_skips_unavailable_servers(monkeypatch):
+    monkeypatch.setattr(input_validator, "fetch_html", lambda url: "bigZips" if url == "https://b/hg38" else "")
+    assert input_validator.get_first_available_url("goldenpath", ["https://a", "https://b"]) == "https://b"
+    assert input_validator.get_first_available_url("goldenpath", ["https://a"]) is None
+
 
 ###############################################################################
 # validate BED file

@@ -138,8 +138,13 @@ def build_genome_info(genome_coordinates: dict | None) -> dict[str, str] | None:
     return {"genome": genome, "locus": f"{chrom}:{start + 1}-{end}"}
 
 
+def dumps_for_script(data: object) -> str:
+    """Convert data to JSON that is safe within a script element (e.g. "</script>" in a name does not close it)."""
+    return json.dumps(data).replace("<", "\\u003c")
+
+
 def write_allele_viewer(report_directory: Path, genome_coordinates: dict | None, asset_prefix: str = "") -> None:
-    genome_info_json = json.dumps(build_genome_info(genome_coordinates))
+    genome_info_json = dumps_for_script(build_genome_info(genome_coordinates))
     viewer_html = read_template("allele_viewer.html")
     viewer_css = read_template("allele_viewer.css")
     igv_helpers_js = read_template("igv_helpers.js")
@@ -149,7 +154,7 @@ def write_allele_viewer(report_directory: Path, genome_coordinates: dict | None,
     viewer_html = viewer_html.replace("__ALLELE_VIEWER_JS__", viewer_js)
     viewer_html = viewer_html.replace("__GENOME_INFO__", genome_info_json)
     viewer_html = viewer_html.replace("__IGV_URL__", "https://cdn.jsdelivr.net/npm/igv@3.7.3/dist/igv.min.js")
-    viewer_html = viewer_html.replace("__ASSET_PREFIX__", json.dumps(asset_prefix))
+    viewer_html = viewer_html.replace("__ASSET_PREFIX__", dumps_for_script(asset_prefix))
     Path(report_directory, "allele_viewer.html").write_text(viewer_html, encoding="utf-8")
 
 
@@ -288,12 +293,12 @@ def output_plot(
         trace_groups.setdefault(name, []).append(index)
 
     initial_font_size = fig.layout.font.size or 18
-    trace_groups_json = json.dumps(trace_groups)
+    trace_groups_json = dumps_for_script(trace_groups)
     export_buttons = [
         {"format": "png", "label": "Download PNG"},
         {"format": "svg", "label": "Download SVG"},
     ]
-    export_buttons_json = json.dumps(export_buttons)
+    export_buttons_json = dumps_for_script(export_buttons)
 
     base_css = read_template("report_base.css")
     modal_css = read_template("report_modal.css")
@@ -311,13 +316,13 @@ def output_plot(
 
     modal_block = read_template("report_modal.html")
 
-    genome_info_json = json.dumps(build_genome_info(genome_coordinates))
+    genome_info_json = dumps_for_script(build_genome_info(genome_coordinates))
 
     igv_helpers_js = read_template("igv_helpers.js")
     report_script_js = read_template("report_main.js")
     report_script_js = "\n".join([igv_helpers_js, report_script_js])
     report_script_js = report_script_js.replace("__GENOME_INFO__", genome_info_json)
-    report_script_js = report_script_js.replace("__ASSET_PREFIX__", json.dumps(asset_prefix))
+    report_script_js = report_script_js.replace("__ASSET_PREFIX__", dumps_for_script(asset_prefix))
     report_script_block = "<script>\n" + report_script_js + "\n</script>"
 
     inject_plot_assets(

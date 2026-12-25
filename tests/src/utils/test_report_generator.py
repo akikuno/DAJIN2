@@ -5,6 +5,8 @@ import subprocess
 import textwrap
 from pathlib import Path
 
+from DAJIN2.utils import report_generator
+
 
 def test_report_controls_deduplicate_same_allele_type_without_collapsing_stacks(tmp_path):
     template_path = Path(__file__).resolve().parents[3] / "src" / "DAJIN2" / "templates" / "report_controls.js"
@@ -174,3 +176,10 @@ def test_report_controls_deduplicate_same_allele_type_without_collapsing_stacks(
     assert output["legendCount"] == 1
     assert output["groupLabel"] == "deletion with indels"
     assert output["groupMeta"] == "4 alleles"
+
+
+def test_names_in_reports_cannot_close_script_elements():
+    data = {"genome": "</script><script>alert(1)</script>"}
+    text = report_generator.dumps_for_script(data)
+    assert "<" not in text
+    assert json.loads(text) == data

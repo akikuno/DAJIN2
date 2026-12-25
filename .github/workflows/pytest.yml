@@ -5,6 +5,9 @@ on:
     schedule:
         - cron: "0 2 * * 1" # The task runs at 2 a.m. every Monday.
 
+permissions:
+    contents: read
+
 jobs:
     get-python-versions:
         runs-on: ubuntu-latest
