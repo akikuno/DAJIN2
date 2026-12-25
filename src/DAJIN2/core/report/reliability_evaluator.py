@@ -38,24 +38,28 @@ def calc_percent_of_full_length_reads(result_sample: list[dict]) -> dict[int, fl
     return {label: round(num_full / num_all * 100, 1) for label, (num_full, num_all) in counts.items()}
 
 
-def find_original_alleles(sequences: dict[int, str], read_numbers: dict[int, int]) -> dict[int, list[int]]:
+def find_original_alleles(
+    sequences: dict[int, str], read_numbers: dict[int, int], labels_control: set[int]
+) -> dict[int, list[int]]:
     """
     Find the alleles from which each minor allele could be derived by sequencing errors.
 
     Errors in the reads of an allele can form a cluster (e.g. a 1-base deletion in a homopolymer created by a mutation).
     Such an allele differs from a much more abundant allele only by one or two bases.
-    All the nearest alleles are returned, because an error can be equally close to an allele and to its original sequence.
+    An allele closer to the control allele is not derived from mutant alleles, and the errors in the reads of the control
+    allele are not evaluated here, because they have already been compared with the control sample.
     """
     original_alleles = {}
     for label, sequence in sequences.items():
         distances = {
             other: Levenshtein.distance(sequence, sequences[other], score_cutoff=MAX_DISTANCE)
             for other in sequences
-            if read_numbers[label] <= read_numbers[other] * MAX_RATIO
+            if other in labels_control or read_numbers[label] <= read_numbers[other] * MAX_RATIO
         }
         min_distance = min(distances.values(), default=MAX_DISTANCE + 1)
-        if min_distance <= MAX_DISTANCE:
-            original_alleles[label] = sorted(other for other in distances if distances[other] == min_distance)
+        if min_distance <= MAX_DISTANCE and label not in labels_control:
+            nearest_alleles = {other for other, distance in distances.items() if distance == min_distance}
+            original_alleles[label] = sorted(nearest_alleles - labels_control)
     return original_alleles
 
 
@@ -66,7 +70,10 @@ def evaluate_reliability(result_sample: list[dict], cons_sequences: dict[str, st
     sequences = {label: cons_sequences[names[prefix]] for label, prefix in labels.items()}
     read_numbers = {read["LABEL"]: read["READNUM"] for read in result_sample}
     percents = calc_percent_of_full_length_reads(result_sample)
-    original_alleles = find_original_alleles(sequences, read_numbers)
+    labels_control = {
+        label for label, prefix in labels.items() if names[prefix].split("|")[1:3] == ["control", "intact"]
+    }
+    original_alleles = find_original_alleles(sequences, read_numbers, labels_control)
     return {
         prefix.capitalize(): {
             "Percent of full-length reads": percents[label],

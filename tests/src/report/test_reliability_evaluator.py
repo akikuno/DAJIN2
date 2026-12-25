@@ -25,7 +25,7 @@ def test_evaluate_reliability():
         "allele01|control|intact|50%": control,
         "allele02|control|indels|45%": substitution,
         "allele03|control|indels|3%": control[:20] + control[21:],  # A deletion of the substituted base
-        "allele04|control|indels|2%": control[:10] + control[20:],  # Different from the others
+        "allele04|control|indels|2%": control[:5] + "T" + control[6:],  # Similar only to the control allele
     }
     fragment = ",".join(["=N"] * 60 + ["=A"] * 100)
     result_sample = _reads(1, 100) + _reads(2, 90) + _reads(3, 6) + _reads(4, 3) + _reads(4, 1, fragment)
@@ -35,7 +35,7 @@ def test_evaluate_reliability():
     assert {label: r[key_error] for label, r in result.items()} == {
         "Allele01": "",
         "Allele02": "",
-        "Allele03": "Allele01, Allele02",
+        "Allele03": "Allele02",
         "Allele04": "",
     }
     assert {label: r[key_length] for label, r in result.items()} == {
