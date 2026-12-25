@@ -89,6 +89,12 @@ def classify_alleles(
 
     score_of_each_alleles_merged, counts_undetermined = split_undetermined_reads(score_of_each_alleles_merged)
 
+    if not score_of_each_alleles_merged:
+        raise ValueError(
+            f"No read of {SAMPLE_NAME} can be assigned to an allele, because all of them match two or more alleles "
+            "equally well. Please confirm that the reads include the loci where the alleles differ."
+        )
+
     alleles_with_max_score = extract_alleles_with_max_score(score_of_each_alleles_merged)
     classif_sample = load_midsv_of_assigned_alleles(TEMPDIR, SAMPLE_NAME, alleles_with_max_score)
     return classif_sample, counts_undetermined
