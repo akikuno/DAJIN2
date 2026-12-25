@@ -25,6 +25,7 @@ from DAJIN2.utils import config
 # Global variable to store progress information
 progress_queues = {}
 analysis_results = {}
+analysis_lock = threading.Lock()  # Held from the submission to the end of the analysis
 GUI_UPLOAD_ROOT_DIR = Path(config.DAJIN_RESULTS_DIR, ".gui_upload")
 MIN_THREADS = 1
 MAX_THREADS = 32
@@ -226,8 +227,37 @@ def dajin_logo():
     return send_file(LOGO_PATH, mimetype="image/png")
 
 
+def run_and_unlock(analysis) -> None:
+    try:
+        analysis()
+    finally:
+        analysis_lock.release()
+
+
+def start_exclusively(start_analysis):
+    """Start an analysis unless another one is running.
+
+    The input files and results of a running analysis are deleted if the same name is submitted again,
+    and the logs are mixed because the logging settings are shared within a process.
+    """
+    if not analysis_lock.acquire(blocking=False):
+        return jsonify({"error": "Another analysis is running. Please wait until it finishes."}), 409
+    is_started = False
+    try:
+        response = start_analysis()
+        is_started = not isinstance(response, tuple)  # Errors are returned with a status code
+        return response
+    finally:
+        if not is_started:
+            analysis_lock.release()
+
+
 @app.route("/submit-batch", methods=["POST"])
 def submit_batch():
+    return start_exclusively(start_batch_analysis)
+
+
+def start_batch_analysis():
     try:
         # Validate batch file
         if "batch-file" not in request.files or not request.files.get("batch-file").filename:
@@ -363,7 +393,7 @@ def submit_batch():
                 analysis_results[batch_id] = {"status": "error", "error": error_msg, "timestamp": time.time()}
 
         # Start analysis thread
-        analysis_thread = threading.Thread(target=run_batch_analysis)
+        analysis_thread = threading.Thread(target=run_and_unlock, args=(run_batch_analysis,))
         analysis_thread.daemon = True
         analysis_thread.start()
 
@@ -377,6 +407,10 @@ def submit_batch():
 
 @app.route("/submit", methods=["POST"])
 def submit():
+    return start_exclusively(start_single_analysis)
+
+
+def start_single_analysis():
     try:
         # Get form data
         name = request.form.get("name", "")
@@ -571,7 +605,7 @@ def submit():
                 analysis_results[name] = {"status": "error", "error": error_msg, "timestamp": time.time()}
 
         # Start analysis thread
-        analysis_thread = threading.Thread(target=run_analysis)
+        analysis_thread = threading.Thread(target=run_and_unlock, args=(run_analysis,))
         analysis_thread.daemon = True
         analysis_thread.start()
 
