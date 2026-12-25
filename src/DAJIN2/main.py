@@ -183,9 +183,10 @@ def execute_batch_mode(arguments: dict[str]):
         if empty_columns:
             raise ValueError(f"{path_batchfile} contains empty values in {empty_columns}: {record}")
         input_validator.validate_name(record["name"])
-        # Regard different notations of a path, such as "sample" and "./sample/", as the same directory
+        # Regard different notations of a path, such as "sample" and "./sample/", as the same directory.
+        # ".." is kept because removing it changes the destination of a path that includes symbolic links.
         for column in ("sample", "control"):
-            record[column] = os.path.normpath(record[column])
+            record[column] = str(Path(record[column]))
     input_validator.validate_names_do_not_overlap({record["name"] for record in records})
 
     # Validate contents and fetch genome urls
@@ -203,6 +204,7 @@ def execute_batch_mode(arguments: dict[str]):
         input_validator.validate_directory_names_are_unique(g[key] for g in groups for key in ("sample", "control"))
         input_validator.validate_samples_are_analyzed_once(groups)
 
+        genome_coordinates = []
         for args in groups:
             # Validate contents in the batch file
             input_validator.validate_files(args["sample"], args["control"], args["allele"])
@@ -211,11 +213,20 @@ def execute_batch_mode(arguments: dict[str]):
             path_bed = args.get("genome_coordinate") or args.get("bed")
             if path_bed:
                 input_validator.validate_file_existence(path_bed)
-                bed_handler.bed_to_genome_coordinates(path_bed)
+                genome_coordinates.append(bed_handler.bed_to_genome_coordinates(path_bed))
+            else:
+                genome_coordinates.append(args.get("genome"))
 
             # Validate genome and fetch urls
             if args.get("genome") and not server_urls:
                 server_urls = input_validator.get_available_servers()
+
+        # The control and genome coordinates are shared by all the samples of the same name
+        if any(coordinates != genome_coordinates[0] for coordinates in genome_coordinates):
+            raise ValueError(
+                f"Different genome coordinates were found for the same name: {name}. "
+                "Please specify the same genome or BED file in all the rows of the same name, or use a unique name."
+            )
 
     # Run DAJIN2
     for name, groups in groupby(records, key=lambda x: x["name"]):

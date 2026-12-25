@@ -141,3 +141,46 @@ def test_previous_results_are_kept_when_inputs_are_invalid(tmp_path, monkeypatch
             main.execute_batch_mode({"file": "batch.csv", "threads": 1, "debug": False, "no_filter": False})
 
     assert all((path / "data.txt").exists() for path in paths)
+
+
+def _run_batch_without_analysis(tmp_path, monkeypatch, rows: list[str]) -> list[tuple[str, str]]:
+    """Return the pairs of (sample, control) to be analyzed."""
+    jobs = []
+    monkeypatch.setattr(main.input_validator, "validate_files", lambda *args: None)
+    monkeypatch.setattr(main.input_validator, "get_available_servers", dict)
+    monkeypatch.setattr(main.multiprocess, "run", lambda function, contents, *args, **kwargs: jobs.extend(contents))
+    monkeypatch.setattr(main, "generate_report", lambda name, logger: (tmp_path / "DAJIN_Results" / name).mkdir())
+    monkeypatch.setattr(main, "remove_temporary_directory", lambda name: None)
+    (tmp_path / "DAJIN_Results").mkdir()
+    (tmp_path / "batch.csv").write_text("\n".join(["sample,control,allele,name,genome,bed", *rows]) + "\n")
+    main.execute_batch_mode({"file": "batch.csv", "threads": 1, "debug": False, "no_filter": False})
+    return [(job["sample"], job["control"]) for job in jobs]
+
+
+def test_paths_are_unified_without_changing_their_destinations(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    rows = ["current/../A,ctrl,a,n,,", "reads,ctrl,a,n,,", "./reads/,./ctrl,a,n,,"]
+    jobs = _run_batch_without_analysis(tmp_path, monkeypatch, rows)
+    # `current` can be a symbolic link, so that "current/../A" is not always "A"
+    assert sorted(jobs) == [("ctrl", "ctrl"), ("current/../A", "ctrl"), ("reads", "ctrl")]
+
+
+def test_different_genome_coordinates_for_the_same_name_are_rejected(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "left.bed").write_text("chr1\t0\t4\tmm39\t1000\t+\n")
+    (tmp_path / "right.bed").write_text("chr2\t0\t4\tmm39\t1000\t+\n")
+    for i, (first, second) in enumerate([(",left.bed", ",right.bed"), ("mm39,", "hg38,"), ("mm39,", ",")]):
+        directory = tmp_path / str(i)
+        directory.mkdir()
+        monkeypatch.chdir(directory)
+        for bed in ("left.bed", "right.bed"):
+            (directory / bed).symlink_to(tmp_path / bed)
+        with pytest.raises(ValueError, match="Different genome coordinates"):
+            _run_batch_without_analysis(directory, monkeypatch, [f"A,ctrl,a,n,{first}", f"B,ctrl,a,n,{second}"])
+
+
+def test_the_same_genome_coordinates_are_accepted(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "left.bed").write_text("chr1\t0\t4\tmm39\t1000\t+\n")
+    jobs = _run_batch_without_analysis(tmp_path, monkeypatch, ["A,ctrl,a,n,,left.bed", "B,ctrl,a,n,,left.bed"])
+    assert sorted(jobs) == [("A", "ctrl"), ("B", "ctrl"), ("ctrl", "ctrl")]
