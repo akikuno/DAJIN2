@@ -157,6 +157,20 @@ def test_discarded_mutations_do_not_divide_reads_as_neighbors(tmp_path):
 ###############################################################################
 
 
+def test_errors_identical_to_a_part_of_a_true_mutation_are_discarded():
+    # A 1-base deletion is as frequent as in the control, whereas a longer deletion at the same locus is a mutation
+    counts_sample = [{"@,-A,-C": 50, "@,-A,@": 13, "@,-A,-G": 6, "@,@,@": 931}]
+    counts_control = [{"@,-A,@": 8, "@,@,@": 992}]
+    percents = [{"@,-A,-C": 5.0, "@,-A,@": 1.3, "@,-A,-G": 0.6}]
+
+    discarded = score_handler.discard_errors_at_mutated_loci(percents, counts_sample, counts_control, [{"-"}], set())
+    assert discarded == [{"@,-A,-C": 5.0, "@,-A,-G": 0.6}]
+
+    # Errors cannot be estimated from the control at the locus
+    discarded = score_handler.discard_errors_at_mutated_loci(percents, counts_sample, counts_control, [{"-"}], {0})
+    assert discarded == percents
+
+
 def test_group_consecutive_insertions():
     mutation_loci = [set(), set("+"), set("*"), set("+"), set("+"), set("+"), set(), set("+")]
     result = score_handler.group_consecutive_insertions(mutation_loci)

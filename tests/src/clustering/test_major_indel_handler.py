@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+from collections import Counter
+
+from DAJIN2.core.clustering.major_indel_handler import (
+    correct_errors_around_major_indels,
+    differs_in_homopolymer,
+    extract_regions,
+    find_replacements,
+)
+
+CONTROL = "GATCAGGCTAAGCTTACGTCAGTACCGGATACTGACTGCA"
+LENGTH = len(CONTROL)
+COUNT_CONTROL = {"=": [100] * LENGTH, "+": [0] * LENGTH, "-": [0] * LENGTH, "*": [0] * LENGTH}
+
+
+def _tags(changes: dict[int, str]) -> str:
+    return ",".join(changes.get(i, f"={base}") for i, base in enumerate(CONTROL))
+
+
+def _deletions(*loci: int) -> dict[int, str]:
+    return {i: f"-{CONTROL[i]}" for i in loci}
+
+
+def _reads(*patterns: tuple[int, dict[int, str]]) -> list[dict]:
+    return [
+        {"QNAME": f"{n}_{i}", "MIDSV": _tags(changes)} for n, (num, changes) in enumerate(patterns) for i in range(num)
+    ]
+
+
+def test_regions_are_limited_to_indels_shared_by_many_reads():
+    reads = _reads((50, _deletions(20, 21)), (45, {}), (5, _deletions(5)))
+    assert extract_regions(reads, COUNT_CONTROL) == [(10, 32)]
+
+    count_control = COUNT_CONTROL | {"=": [50] * LENGTH, "-": [50] * LENGTH}
+    assert extract_regions(reads, count_control) == []
+
+
+def test_rare_errors_around_a_major_deletion_are_corrected():
+    major = _deletions(18, 19, 20)
+    divided = _deletions(17, 19, 20) | {21: "*GC"}
+    reads = _reads((200, major), (2, divided))
+    corrected = correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL)
+
+    assert {read["MIDSV"] for read in corrected} == {_tags(major)}
+    assert [read["QNAME"] for read in corrected] == [read["QNAME"] for read in reads]
+    assert reads[-1]["MIDSV"] == _tags(divided)  # The input is not modified
+
+
+def test_minor_alleles_and_the_control_sequence_are_kept():
+    major = _deletions(18, 19, 20)
+    minor = _deletions(18, 19, 20, 21)
+    reads = _reads((200, major), (10, minor), (2, {}))
+    corrected = correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL)
+    assert Counter(read["MIDSV"] for read in corrected) == {_tags(major): 200, _tags(minor): 10, _tags({}): 2}
+
+
+def test_unedited_reads_are_kept_when_they_differ_by_one_base():
+    reads = _reads((1, {15: "=N"}), (200, _deletions(18)), (2, {}))
+    assert correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL) == reads
+
+
+def test_bases_outside_the_region_are_not_modified():
+    reads = _reads((200, _deletions(18)), (2, _deletions(18) | {0: "*GA", LENGTH - 1: "-A"}))
+    assert correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL) == reads
+
+
+def test_reads_with_unknown_or_inverted_bases_are_not_modified():
+    reads = _reads((200, _deletions(18)), (2, {15: "=N"}), (2, {15: "=a"}))
+    assert correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL) == reads
+
+
+def test_reads_without_major_indels_are_returned_as_they_are():
+    reads = _reads((95, {}), (5, _deletions(18)))
+    assert correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL) is reads
+
+
+def test_lengths_of_homopolymers():
+    assert differs_in_homopolymer("GATTTC", "GATTTTC")
+    assert differs_in_homopolymer("GATTTTC", "GATTTC")
+    assert not differs_in_homopolymer("GATTC", "GATC")  # TT is not derived from a homopolymer of three or more bases
+    assert not differs_in_homopolymer("GATTC", "GATTTTC")
+    assert not differs_in_homopolymer("GACTTTC", "GATTTTC")
+
+
+def test_replacements_depend_on_the_frequency_and_the_distance():
+    counts = Counter({"GATTTTCA": 500, "GATTTCA": 60, "GATTTTGA": 60, "GATTTTTA": 10, "GATGGGGA": 1, "GATTTCC": 1})
+    replacements = find_replacements(counts, "GACA")
+    # The shorter homopolymer is an error even if it is frequent, and is not used as a destination
+    assert replacements == {"GATTTCA": "GATTTTCA", "GATTTTTA": "GATTTTCA", "GATTTCC": "GATTTTCA"}
+
+
+def test_sequences_equally_similar_to_two_alleles_are_kept():
+    counts = Counter({"GACA": 100, "GATA": 100, "GAGA": 1})
+    assert find_replacements(counts, "GAAA") == {}

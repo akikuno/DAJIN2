@@ -7,6 +7,7 @@ from pathlib import Path
 
 from DAJIN2.core.clustering.clustering import return_labels
 from DAJIN2.core.clustering.label_updator import relabel_with_consective_order
+from DAJIN2.core.clustering.major_indel_handler import correct_errors_around_major_indels
 from DAJIN2.core.clustering.score_handler import annotate_score, make_score
 from DAJIN2.core.clustering.strand_bias_handler import count_strand_distribution
 from DAJIN2.core.clustering.substituted_loci_handler import (
@@ -90,14 +91,18 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
             path_control.name.replace("_midsv.jsonl", "_count.pickle"),
         )
 
+        path_fasta = Path(TEMPDIR, SAMPLE_NAME, "fasta", f"{allele_key}.fasta")
+        sequence = next(iter(fileio.read_fasta(path_fasta)))["sequence"]
+
         # Write the group to a temporary JSONL file
         unique_id = str(uuid.uuid4())
         path_sample = Path(TEMPDIR, SAMPLE_NAME, "clustering", f"tmp_{allele_key}_{unique_id}.jsonl")
-        errors = extract_errors_at_substitutions(reads, mutation_loci, fileio.load_pickle(path_count_control))
-        fileio.write_jsonl(data=restore_substitutions(reads, errors), file_path=path_sample)
-
-        path_fasta = Path(TEMPDIR, SAMPLE_NAME, "fasta", f"{allele_key}.fasta")
-        sequence = next(iter(fileio.read_fasta(path_fasta)))["sequence"]
+        count_control = fileio.load_pickle(path_count_control)
+        errors = extract_errors_at_substitutions(reads, mutation_loci, count_control)
+        reads_corrected = correct_errors_around_major_indels(
+            restore_substitutions(reads, errors), count_control, sequence
+        )
+        fileio.write_jsonl(data=reads_corrected, file_path=path_sample)
 
         # Calculate scores to temporary files
         mutation_score: list[dict[str, float]] = make_score(

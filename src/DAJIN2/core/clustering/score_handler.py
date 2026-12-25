@@ -59,20 +59,33 @@ def is_reliable_without_control(mutation: str, percent: float, is_homopolymer: b
     return MIN_PERCENT_WITHOUT_CONTROL <= percent <= 100 - MIN_PERCENT_WITHOUT_CONTROL
 
 
+def is_more_frequent_than_control(
+    count_sample: int, count_control: int, coverage_sample: int, coverage_control: int, threshold: float
+) -> bool:
+    """One-sided Fisher's exact test."""
+    pvalue = hypergeom.sf(
+        count_sample - 1, coverage_sample + coverage_control, count_sample + count_control, coverage_sample
+    )
+    return pvalue <= threshold
+
+
+def calc_threshold(mutation_loci: list[set[str]], alpha: float = 0.05) -> float:
+    return alpha / max(1, sum(1 for mutations in mutation_loci if mutations))
+
+
 def extract_reliable_mutations(
     counts_sample: list[dict[str, int]],
     counts_control: list[dict[str, int]],
     mutation_loci: list[set[str]],
     loci_without_control: set[int],
     homopolymer_loci: set[int],
-    alpha: float = 0.05,
 ) -> list[set[str]]:
     """
     Extract mutations at each locus that can divide reads.
 
     Mutations must be more frequent than in the control beyond chance (one-sided Fisher's exact test).
     """
-    threshold = alpha / max(1, sum(1 for mutations in mutation_loci if mutations))
+    threshold = calc_threshold(mutation_loci)
 
     def count_mutations(counts: dict[str, int]) -> Counter:
         mutation_counts = Counter()
@@ -97,9 +110,9 @@ def extract_reliable_mutations(
                     mutation, count / coverage_sample * 100, i in homopolymer_loci
                 )
             else:
-                num_mutations = count + num_control[mutation]
-                pvalue = hypergeom.sf(count - 1, coverage_sample + coverage_control, num_mutations, coverage_sample)
-                is_reliable = pvalue <= threshold
+                is_reliable = is_more_frequent_than_control(
+                    count, num_control[mutation], coverage_sample, coverage_control, threshold
+                )
             if is_reliable:
                 reliable.add(mutation)
         reliable_mutations.append(reliable)
@@ -113,6 +126,37 @@ def select_reliable_mutations(
         {kmer: percent for kmer, percent in percent_by_kmer.items() if kmer.split(",")[1] in mutations}
         for percent_by_kmer, mutations in zip(percents, reliable_mutations)
     ]
+
+
+def discard_errors_at_mutated_loci(
+    percents: list[dict[str, float]],
+    counts_sample: list[dict[str, int]],
+    counts_control: list[dict[str, int]],
+    mutation_loci: list[set[str]],
+    loci_without_control: set[int],
+) -> list[dict[str, float]]:
+    """
+    Discard mutations with the adjacent bases (k-mers) that are as frequent as those of the control.
+
+    A sequencing error can be the same as a part of a true mutation (e.g. a 1-base deletion within a 5-base deletion).
+    """
+    threshold = calc_threshold(mutation_loci)
+    percents_discarded = []
+    for i, percent_by_kmer in enumerate(percents):
+        if not percent_by_kmer or i in loci_without_control:
+            percents_discarded.append(percent_by_kmer)
+            continue
+        count_sample, count_control = counts_sample[i], counts_control[i]
+        coverages = call_coverage(count_sample), call_coverage(count_control)
+        percents_discarded.append(
+            {
+                kmer: percent
+                for kmer, percent in percent_by_kmer.items()
+                if kmer not in count_control
+                or is_more_frequent_than_control(count_sample[kmer], count_control[kmer], *coverages, threshold)
+            }
+        )
+    return percents_discarded
 
 
 def mask_unreliable_neighbors(kmer: str, i: int, mutation_scores: list[dict[str, float]]) -> str:
@@ -251,6 +295,9 @@ def make_score(
         counts_sample, counts_control, mutation_loci, knockin_loci | loci_without_control, homopolymer_loci
     )
     percent_sample = select_reliable_mutations(percent_sample, reliable_mutations)
+    percent_sample = discard_errors_at_mutated_loci(
+        percent_sample, counts_sample, counts_control, mutation_loci, knockin_loci | loci_without_control
+    )
     percent_subtraction = subtract_percentage(percent_sample, percent_control, knockin_loci)
     percent_discarded = discard_common_error(percent_subtraction, 0.5)
     percent_discarded = discard_substitution_errors(percent_discarded, substitution_errors, knockin_loci)
