@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from DAJIN2.core.clustering import score_handler
 
 
@@ -41,20 +43,37 @@ def test_subtract_percentage():
     assert result == expected_result
 
 
-def test_discard_unreliable_mutations_in_knockin():
-    percent_sample = [
-        {"@,@,@": 85, "@,-A,@": 15},  # Not in the knock-in loci
-        {"@,@,@": 85, "@,-A,@": 12, "@,-A,-C": 3},  # Sequencing errors
-        {"@,@,@": 11, "@,-A,@": 79, "@,-A,-C": 10},  # All the reads have the deletion
-        {"@,@,@": 70, "@,-A,@": 18, "@,-A,-C": 12},
-    ]
-    result = score_handler.discard_unreliable_mutations_in_knockin(percent_sample, knockin_loci={1, 2, 3})
-    assert [{k: v for k, v in r.items() if k != "@,@,@"} for r in result] == [
-        {"@,-A,@": 15},
-        {},
-        {},
-        {"@,-A,@": 18, "@,-A,-C": 12},
-    ]
+@pytest.mark.parametrize(
+    "count_sample, count_control, without_control, homopolymer, expected",
+    [
+        ({"@,@,@": 443, "@,-A,@": 46}, {"@,@,@": 945, "@,-A,@": 55}, False, False, set()),  # Explained by chance
+        ({"@,@,@": 440, "@,-A,@": 5, "@,-A,-C": 44}, {"@,@,@": 995, "@,-A,@": 5}, False, False, {"-A"}),
+        ({"@,@,@": 427, "@,-A,@": 39}, {"@,@,@": 963, "@,-A,@": 5}, True, False, set()),  # Errors around a junction
+        ({"@,@,@": 11, "@,-A,@": 79, "@,-A,-C": 10}, {"@,@,@": 100}, True, False, set()),  # Shared by all the reads
+        ({"@,@,@": 70, "@,-A,@": 18, "@,-A,-C": 12}, {"@,@,@": 100}, True, False, {"-A"}),
+        ({"@,@,@": 146, "@,+I=G,@": 332}, {"@,@,@": 968}, True, True, set()),
+        ({"@,@,@": 146, "@,*GT,@": 332}, {"@,@,@": 968}, True, True, {"*GT"}),
+    ],
+)
+def test_extract_reliable_mutations(count_sample, count_control, without_control, homopolymer, expected):
+    counts_sample = [{"@,@,@": sum(count_sample.values())}, count_sample]
+    counts_control = [{"@,@,@": sum(count_control.values())}, count_control]
+    loci_without_control = {1} if without_control else set()
+    homopolymer_loci = {1} if homopolymer else set()
+    # The number of the candidate loci is considered in the test for chance
+    mutation_loci = [{"-"}, {"*", "+", "-"}] + [{"-"}] * 48
+    counts_sample += [counts_sample[0]] * 48
+    counts_control += [counts_control[0]] * 48
+    result = score_handler.extract_reliable_mutations(
+        counts_sample, counts_control, mutation_loci, loci_without_control, homopolymer_loci
+    )
+    assert result[1] == expected
+    assert not any(result[:1] + result[2:])
+
+
+def test_select_reliable_mutations():
+    percents = [{"@,@,@": 60, "@,-A,@": 30, "-C,-A,@": 5, "@,*AC,@": 5}, {"@,@,@": 97}]
+    assert score_handler.select_reliable_mutations(percents, [{"-A"}, set()]) == [{"@,-A,@": 30, "-C,-A,@": 5}, {}]
 
 
 def test_discard_common_error():
@@ -93,8 +112,8 @@ def test_make_score_ignores_matches_at_knockin_loci(tmp_path):
         path.write_text("".join(json.dumps({"MIDSV": read}) + "\n" for read in reads))
         return path
 
-    path_sample = write("sample.jsonl", ["=A,=C,=G,=T,=A"] * 6 + ["=A,=C,=G,*TG,=A"] * 4)
-    path_control = write("control.jsonl", ["=A,-C,=G,=T,=A"] * 10)
+    path_sample = write("sample.jsonl", ["=A,=C,=G,=T,=A"] * 60 + ["=A,=C,=G,*TG,=A"] * 40)
+    path_control = write("control.jsonl", ["=A,-C,=G,=T,=A"] * 100)
     mutation_loci = [set(), {"*", "+", "-"}, set(), {"*"}, set()]
     score = score_handler.make_score(path_sample, path_control, mutation_loci, {1}, {})
     assert score == [{}, {}, {}, {"@,*TG,@": 40}, {}]

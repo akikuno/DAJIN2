@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import uuid
 from itertools import groupby
 from pathlib import Path
@@ -10,6 +11,29 @@ from DAJIN2.core.clustering.score_handler import annotate_score, make_score
 from DAJIN2.core.clustering.strand_bias_handler import count_strand_distribution
 from DAJIN2.utils import fileio
 from DAJIN2.utils.allele_handler import to_allele_key
+
+NUM_BASES_AROUND_JUNCTION = 10
+MIN_LENGTH_OF_HOMOPOLYMER = 3
+
+
+def extract_loci_different_from_control(path_count_control: Path) -> set[int]:
+    """
+    Extract loci around which most of the control reads differ from the allele, such as junctions of deletions.
+
+    Alignments around these loci are not comparable between the sample and the control.
+    """
+    counts: dict[str, list[int]] = fileio.load_pickle(path_count_control)
+    loci = set()
+    for i, (match, *mutations) in enumerate(zip(counts["="], counts["+"], counts["-"], counts["*"])):
+        if sum(mutations) > match:
+            loci.update(range(i - NUM_BASES_AROUND_JUNCTION, i + NUM_BASES_AROUND_JUNCTION + 1))
+    return loci
+
+
+def extract_homopolymer_loci(sequence: str) -> set[int]:
+    pattern = rf"(.)\1{{{MIN_LENGTH_OF_HOMOPOLYMER - 1},}}"
+    # An insertion at the end of a homopolymer is described at the next base
+    return {i for match in re.finditer(pattern, sequence.upper()) for i in range(match.start(), match.end() + 1)}
 
 
 def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[dict[str]]:
@@ -54,9 +78,25 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
             max_label += 1
             continue
 
+        path_count_control = Path(
+            TEMPDIR,
+            CONTROL_NAME,
+            "mutation_loci",
+            allele_key,
+            path_control.name.replace("_midsv.jsonl", "_count.pickle"),
+        )
+        path_fasta = Path(TEMPDIR, SAMPLE_NAME, "fasta", f"{allele_key}.fasta")
+        sequence = next(iter(fileio.read_fasta(path_fasta)))["sequence"]
+
         # Calculate scores to temporary files
         mutation_score: list[dict[str, float]] = make_score(
-            path_sample, path_control, mutation_loci, knockin_loci, substitution_errors
+            path_sample,
+            path_control,
+            mutation_loci,
+            knockin_loci,
+            substitution_errors,
+            extract_loci_different_from_control(path_count_control),
+            extract_homopolymer_loci(sequence),
         )
 
         scores_sample = annotate_score(path_sample, mutation_score, mutation_loci)

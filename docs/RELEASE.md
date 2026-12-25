@@ -45,7 +45,7 @@
 - Fix the analysis stopping with `Cannot take a larger sample than population` when the reads have only a few kinds of mutations.
 
 - Fix mutations that were missed when only some of the reads of a knock-in allele have them (e.g. a substitution in 40% of the reads of a flox allele). All of these reads were reported as the same allele. **Please re-run analyses if it is important to distinguish knock-in alleles with and without additional mutations.**
-  Inside the knock-in sequence, which the control does not have, only mutations in 20-80% of the reads of the allele are used to divide the reads.
+  Inside the knock-in sequence and within 10 bases of the junctions of large mutations, where sequencing errors cannot be estimated from the control, only mutations in 20-80% of the reads of the allele are used to divide the reads.
 
 - Fix minor alleles that were merged into a more abundant allele, because the search for the number of clusters stopped too early (e.g. an allele with a 6-base insertion next to an allele with a 5-base deletion).
 

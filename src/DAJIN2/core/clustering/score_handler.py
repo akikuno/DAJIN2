@@ -4,9 +4,11 @@ from collections import Counter
 from collections.abc import Iterator
 from itertools import groupby, islice
 
+from scipy.stats import hypergeom
+
 from DAJIN2.core.clustering.kmer_generator import generate_mutation_kmers
 
-MIN_PERCENT_IN_KNOCKIN = 20
+MIN_PERCENT_WITHOUT_CONTROL = 20
 
 
 def call_count(midsv_tags: Iterator[list[str]], num_reads: int = 1000) -> list[dict[str, int]]:
@@ -38,31 +40,72 @@ def subtract_percentage(
     ]
 
 
-def discard_unreliable_mutations_in_knockin(
-    percent_sample: list[dict[str, float]], knockin_loci: set[int]
-) -> list[dict[str, float]]:
+def is_reliable_without_control(mutation: str, percent: float, is_homopolymer: bool) -> bool:
     """
-    Discard mutations at knock-in loci that are too rare or too common to divide reads reliably.
+    Determine whether a mutation can divide reads at a locus where sequencing errors cannot be estimated.
 
-    The control does not have the knock-in sequence, so that sequencing errors cannot be estimated from it.
     Errors, including the loss of a mutation that all the reads have, can exceed 10% of the reads at a locus.
+    They are even more frequent for insertions and deletions in homopolymers.
     """
-    percent_reliable = []
-    for i, percents in enumerate(percent_sample):
-        if i not in knockin_loci:
-            percent_reliable.append(percents)
+    if is_homopolymer and mutation.startswith(("+", "-")):
+        return False
+    return MIN_PERCENT_WITHOUT_CONTROL <= percent <= 100 - MIN_PERCENT_WITHOUT_CONTROL
+
+
+def extract_reliable_mutations(
+    counts_sample: list[dict[str, int]],
+    counts_control: list[dict[str, int]],
+    mutation_loci: list[set[str]],
+    loci_without_control: set[int],
+    homopolymer_loci: set[int],
+    alpha: float = 0.05,
+) -> list[set[str]]:
+    """
+    Extract mutations at each locus that can divide reads.
+
+    Mutations must be more frequent than in the control beyond chance (one-sided Fisher's exact test).
+    """
+    coverage_sample = sum(counts_sample[0].values())
+    coverage_control = sum(counts_control[0].values())
+    threshold = alpha / max(1, sum(1 for mutations in mutation_loci if mutations))
+
+    def count_mutations(counts: dict[str, int]) -> Counter:
+        mutation_counts = Counter()
+        for kmer, count in counts.items():
+            mutation_counts[kmer.split(",")[1]] += count
+        return mutation_counts
+
+    reliable_mutations = []
+    for i, mutations in enumerate(mutation_loci):
+        if not mutations:
+            reliable_mutations.append(set())
             continue
-        percent_by_mutation = Counter()
-        for kmer, percent in percents.items():
-            percent_by_mutation[kmer.split(",")[1]] += percent
-        percent_reliable.append(
-            {
-                kmer: percent
-                for kmer, percent in percents.items()
-                if MIN_PERCENT_IN_KNOCKIN <= percent_by_mutation[kmer.split(",")[1]] <= 100 - MIN_PERCENT_IN_KNOCKIN
-            }
-        )
-    return percent_reliable
+        num_control = count_mutations(counts_control[i])
+        reliable = set()
+        for mutation, count in count_mutations(counts_sample[i]).items():
+            if mutation.startswith(("=", "@")):
+                continue
+            if i in loci_without_control:
+                is_reliable = is_reliable_without_control(
+                    mutation, count / coverage_sample * 100, i in homopolymer_loci
+                )
+            else:
+                num_mutations = count + num_control[mutation]
+                pvalue = hypergeom.sf(count - 1, coverage_sample + coverage_control, num_mutations, coverage_sample)
+                is_reliable = pvalue <= threshold
+            if is_reliable:
+                reliable.add(mutation)
+        reliable_mutations.append(reliable)
+    return reliable_mutations
+
+
+def select_reliable_mutations(
+    percents: list[dict[str, float]], reliable_mutations: list[set[str]]
+) -> list[dict[str, float]]:
+    return [
+        {kmer: percent for kmer, percent in percent_by_kmer.items() if kmer.split(",")[1] in mutations}
+        for percent_by_kmer, mutations in zip(percents, reliable_mutations)
+    ]
 
 
 def discard_common_error(percent_subtraction: list[dict[str, float]], threshold: float = 0.5) -> list[dict]:
@@ -164,14 +207,24 @@ def make_score(
     mutation_loci: list[set[int]],
     knockin_loci: set[int],
     substitution_errors: dict[int, set[str]],
+    loci_without_control: set[int] = frozenset(),
+    homopolymer_loci: set[int] = frozenset(),
 ) -> list[dict[str, float]]:
+    """
+    Calculate the scores of mutations, which are their excess (%) over the control.
+
+    Sequencing errors cannot be estimated from the control at `loci_without_control`, including knock-in loci.
+    """
     midsv_tags_sample = generate_mutation_kmers(path_sample, mutation_loci, compress_ins=True)
     midsv_tags_control = generate_mutation_kmers(path_control, mutation_loci, compress_ins=True)
     counts_sample = call_count(midsv_tags_sample)
     counts_control = call_count(midsv_tags_control)
     percent_sample = call_percent(counts_sample)
     percent_control = call_percent(counts_control)
-    percent_sample = discard_unreliable_mutations_in_knockin(percent_sample, knockin_loci)
+    reliable_mutations = extract_reliable_mutations(
+        counts_sample, counts_control, mutation_loci, knockin_loci | loci_without_control, homopolymer_loci
+    )
+    percent_sample = select_reliable_mutations(percent_sample, reliable_mutations)
     percent_subtraction = subtract_percentage(percent_sample, percent_control, knockin_loci)
     percent_discarded = discard_common_error(percent_subtraction, 0.5)
     percent_discarded = discard_substitution_errors(percent_discarded, substitution_errors, knockin_loci)
