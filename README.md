@@ -327,7 +327,7 @@ For this purpose, a CSV or Excel file consolidating the sample information is re
 > For guidance on how to compile sample information, please refer to [this document](https://docs.google.com/presentation/d/e/2PACX-1vSMEmXJPG2TNjfT66XZJRzqJd82aAqO5gJrdEzyhn15YBBr_Li-j5puOgVChYf3jA/embed?start=false&loop=false&delayms=3000).
 
 **Required columns:** `sample`, `control`, `allele`, `name`  
-**Optional columns:** `genome`, `bed` (or `genome_coordinate`), and any custom columns
+**Optional columns:** `genome`, `bed` (or `genome_coordinate`)
 
 **Example CSV with BED files:**
 ```csv
@@ -494,8 +494,8 @@ The following columns help to judge whether an allele, especially a minor one, r
 
 ### Detection limit
 
-DAJIN2 reports a mutation only when it is significantly more frequent in the sample than in the control. The detection limit therefore depends on the numbers of reads and on the error rate at the position.  
-The table shows the approximate percentage of an allele with a single-base substitution that passes this test with a probability of 95%, when the sample and the control have the same number of reads and the allele is 3,000 bases long.  
+DAJIN2 divides reads into alleles only by mutations that are significantly more frequent in the sample than in the control. The detection limit therefore depends on the numbers of reads and on the error rate at the position.  
+The table shows the approximate percentage of an allele with a single-base substitution that passes this test with a probability of 95%, when the sample and the control have the same number of reads, the allele is 3,000 bases long, and the number of errors in the control is exactly as expected.  
 
 | Reads (each of sample and control) | No error in the control | 0.5% error in the control |
 | ---: | ---: | ---: |
