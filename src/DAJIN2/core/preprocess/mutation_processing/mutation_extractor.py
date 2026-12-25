@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from DAJIN2.core.preprocess.error_correction.homopolymer_handler import extract_sequence_errors_in_homopolymer_loci
+from DAJIN2.core.preprocess.error_correction.random_error_handler import extract_random_errors
 from DAJIN2.core.preprocess.error_correction.sequence_error_handler import (
     extract_sequence_errors_using_insample_control,
 )
@@ -31,6 +32,8 @@ def extract_mutation_loci(
     path_indels_normalized_sample: Path,
     path_indels_normalized_control: Path,
     path_knockin: Path,
+    path_indels_count_sample: Path,
+    path_indels_count_control: Path,
     thresholds: dict[str, float] = None,
     is_consensus: bool = False,
 ) -> list[set[str]]:
@@ -50,6 +53,12 @@ def extract_mutation_loci(
     anomal_loci: dict[str, set[int]] = extract_anomal_loci(
         indels_normalized_sample, indels_normalized_control, thresholds, is_consensus
     )
+
+    # Discard loci whose difference from the control can be explained by chance
+    random_errors: dict[str, set[int]] = extract_random_errors(
+        fileio.load_pickle(path_indels_count_sample), fileio.load_pickle(path_indels_count_control), anomal_loci
+    )
+    anomal_loci = discard_errors(anomal_loci, random_errors)
 
     # Merge all mutations and knockin loci
     if path_knockin.exists():
@@ -146,16 +155,22 @@ def cache_mutation_loci(ARGS, is_control: bool = False) -> None:
         if path_output_mutation_loci.exists():
             continue
 
-        file_name = f"{ARGS.sample_name}_normalized.pickle"
-        if not Path(path_mutation_control, file_name).exists():
-            file_name = f"{ARGS.control_name}_normalized.pickle"
+        prefix_control = ARGS.sample_name
+        if not Path(path_mutation_control, f"{prefix_control}_normalized.pickle").exists():
+            prefix_control = ARGS.control_name
 
-        path_indels_normalized_control = Path(path_mutation_control, file_name)
+        path_indels_normalized_control = Path(path_mutation_control, f"{prefix_control}_normalized.pickle")
         path_indels_normalized_sample = Path(path_mutation_sample, f"{ARGS.sample_name}_normalized.pickle")
         path_knockin = Path(ARGS.tempdir, ARGS.sample_name, "knockin_loci", allele_key, "knockin.pickle")
 
         mutation_loci: list[set[str]] = extract_mutation_loci(
-            path_midsv_sample, sequence, path_indels_normalized_sample, path_indels_normalized_control, path_knockin
+            path_midsv_sample,
+            sequence,
+            path_indels_normalized_sample,
+            path_indels_normalized_control,
+            path_knockin,
+            Path(path_mutation_sample, f"{ARGS.sample_name}_count.pickle"),
+            Path(path_mutation_control, f"{prefix_control}_count.pickle"),
         )
 
         fileio.save_pickle(mutation_loci, path_output_mutation_loci)
