@@ -10,6 +10,7 @@ import pytest
 
 from DAJIN2.core.preprocess.mutation_processing.indel_counter import (
     count_indels,
+    count_small_mutations,
     minimize_mutation_counts,
     normalize_indels,
     summarize_indels,
@@ -189,3 +190,16 @@ class TestSummarizeIndels:
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+@pytest.mark.parametrize("length, expected", [(1, 1), (49, 1), (50, 0)])
+def test_count_small_mutations(length, expected):
+    """Large deletions and insertions are regarded as unread bases."""
+    deletion = ",".join(["=A"] + ["-A"] * length + ["=A"] * (60 - length))
+    insertion = ",".join(["=A", "+C|" * length + "=A"] + ["=A"] * 59)
+    counts = count_small_mutations(
+        [{"MIDSV": deletion}, {"MIDSV": insertion}, {"MIDSV": "*AC,=A" + ",=A" * 59}], "A" * 61
+    )
+    assert counts["-"][1] == counts["+"][1] == expected
+    assert counts["="][:2] == [2, 1]
+    assert counts["*"][0] == 1
