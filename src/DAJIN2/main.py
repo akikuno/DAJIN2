@@ -63,6 +63,7 @@ def execute_single_mode(arguments: dict[str]):
 
     # Validate input files
     input_validator.validate_files(arguments["sample"], arguments["control"], arguments["allele"])
+    input_validator.validate_directory_names_are_unique([arguments["sample"], arguments["control"]])
 
     # Validate genome coordinates (BED file takes precedence over genome ID)
     if arguments["genome_coordinate"]:
@@ -193,6 +194,8 @@ def execute_batch_mode(arguments: dict[str]):
             raise ValueError(
                 f"Duplicate allele found for the same name: {name}. Please use unique name for each allele."
             )
+
+        input_validator.validate_directory_names_are_unique({g[key] for g in groups for key in ("sample", "control")})
 
         for args in groups:
             # Validate contents in the batch file

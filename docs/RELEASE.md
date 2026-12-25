@@ -16,12 +16,15 @@
 
 > [!IMPORTANT]
 > **Please update if you use `DAJIN2 gui`, or if you run batch files made by others.** All the previous versions could delete directories outside `DAJIN_Results`.
+>
+> **Results of batch files can be wrong if different directories with the same name (e.g., `run1/barcode01` and `run2/barcode01`) were analyzed under the same `name`.** Please re-run these analyses.
 
 ## 🐛 Bug Fixes
 
 - Reject output names that are not inside `DAJIN_Results`. Because an existing directory of the same name is deleted before the analysis, a name such as `../data` or an absolute path in `--name` or in the `name` column of a batch file deleted that directory, and `.` deleted all the previous results. Names starting with `.` are no longer accepted. All the names in a batch file are checked before anything is deleted.
 - Stop with an error when different names in a batch file lead to the same directory (`Run` and `Run/`, or `Study` and `study`), or to a directory inside another one (`group` and `group/sample`). Previously, the later analysis could delete the results of the earlier one.
 - Keep the previous results when the input files are invalid. Previously, they were deleted before the input files were checked.
+- Stop with an error when different sample or control directories in an analysis have the same directory name, such as `run1/barcode01` and `run2/barcode01`. Previously, they were treated as one sample, and **the result of one directory could be reported as that of the other without any warning**. Please check your previous batch files that contain such directories under the same `name`.
 - Read numeric names in batch files, such as `001`, as they are.
 - `DAJIN2 gui` now accepts connections only from the computer where it is running. Previously, other computers on the same network could open the GUI and run analyses without authentication. To use the GUI on a remote computer, forward the port with SSH.
 - `DAJIN2 gui` now rejects requests that browsers mark as sent by other websites.

@@ -261,3 +261,23 @@ def test_overlapping_names_are_rejected(names):
 
 def test_separate_names_are_accepted():
     input_validator.validate_names_do_not_overlap({"group/sample1", "group/sample2", "group1", "sample1"})
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ["run1/barcode01", "run2/barcode01"],
+        ["run1/barcode01", "run2/barcode01/"],
+        ["samples/S1.A", "samples/S1.B"],
+        ["samples/a b", "samples/a-b"],
+        ["samples/WT", "controls/wt"],
+    ],
+)
+def test_directories_with_the_same_name_are_rejected(paths):
+    with pytest.raises(ValueError, match="regarded as the same sample"):
+        input_validator.validate_directory_names_are_unique(paths)
+
+
+def test_directories_with_different_names_are_accepted():
+    paths = ["run1/barcode01", "run1/barcode01/", "./run1/barcode01", "run1/barcode02", "control"]
+    input_validator.validate_directory_names_are_unique(paths)

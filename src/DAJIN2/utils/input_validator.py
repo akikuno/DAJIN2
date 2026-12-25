@@ -4,6 +4,7 @@ import os
 import ssl
 import time
 import unicodedata
+from collections.abc import Iterable
 from pathlib import Path, PureWindowsPath
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
@@ -13,6 +14,7 @@ import pysam
 
 from DAJIN2.utils import config
 from DAJIN2.utils.bed_handler import BEDError
+from DAJIN2.utils.fastx_handler import extract_filename
 from DAJIN2.utils.fileio import read_fasta
 
 ########################################################################
@@ -142,6 +144,24 @@ def validate_bam_content(path_bam: str) -> None:
         _ = pysam.AlignmentFile(path_bam, "rb", check_sq=False)
     except ValueError:
         raise ValueError(f"{path_bam} is not a proper BAM format")
+
+
+def validate_directory_names_are_unique(paths: Iterable[str]) -> None:
+    """Raise ValueError if different sample or control directories have the same name within an analysis.
+
+    The directory names identify the samples in the results and intermediate files,
+    so reads and results are mixed between directories such as "run1/barcode01" and "run2/barcode01".
+    """
+    directories = {}
+    for path in sorted(paths):
+        name = extract_filename(path).casefold()
+        path_previous = directories.setdefault(name, path)
+        if Path(path_previous).resolve() != Path(path).resolve():
+            raise ValueError(
+                f"'{path_previous}' and '{path}' are regarded as the same sample because the directory names "
+                "before the first dot are the same. Please rename one of the directories, "
+                "or use different names (-n/--name or the 'name' column) for them."
+            )
 
 
 def validate_files(SAMPLE: str, CONTROL: str, ALLELE: str) -> None:
