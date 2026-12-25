@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import io
 import logging
 import queue
 import subprocess
+import threading
 
 import pytest
 
@@ -128,3 +130,40 @@ def test_progress_log_handler_echoes_parent_logs_to_stdout(capsys):
 
     captured = capsys.readouterr()
     assert "Finished! Open DAJIN_Results/test to see the report." in captured.out
+
+
+def test_only_one_analysis_runs_at_a_time(tmp_path, monkeypatch):
+    is_started, can_finish = threading.Event(), threading.Event()
+
+    def analyze(arguments):
+        is_started.set()
+        can_finish.wait(timeout=30)
+
+    def submit(name="test"):
+        files = {
+            "sample": (io.BytesIO(b"@r\nA\n+\nI\n"), "sample/a.fastq"),
+            "control": (io.BytesIO(b"@r\nA\n+\nI\n"), "control/a.fastq"),
+            "allele": (io.BytesIO(b">control\nA\n"), "a.fa"),
+        }
+        return gui.app.test_client().post("/submit", data={"name": name, **files})
+
+    def wait_for_the_end_of_analysis():
+        assert gui.analysis_lock.acquire(timeout=30)
+        gui.analysis_lock.release()
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(gui.main, "execute_batch_mode", analyze)
+
+    assert submit(name="").status_code == 400  # A rejected submission does not prevent the next one
+    assert submit().status_code == 200
+    assert is_started.wait(timeout=30)
+    uploaded_files = sorted(tmp_path.rglob("*.fastq"))
+    assert len(uploaded_files) == 2
+
+    assert submit().status_code == 409
+    assert sorted(tmp_path.rglob("*.fastq")) == uploaded_files
+
+    can_finish.set()
+    wait_for_the_end_of_analysis()
+    assert submit().status_code == 200
+    wait_for_the_end_of_analysis()
