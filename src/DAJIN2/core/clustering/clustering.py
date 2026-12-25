@@ -152,6 +152,6 @@ def return_labels(
     labels = optimize_labels(X, coverage_sample, coverage_control)
 
     # Re-allocate clusters with strand bias to clusters without strand bias
-    labels = remove_biased_clusters(path_sample, path_score_sample, labels, strand_control)
+    labels = remove_biased_clusters(path_sample, X_sample, labels, strand_control)
 
     return labels

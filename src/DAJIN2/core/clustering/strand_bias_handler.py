@@ -4,6 +4,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+from scipy.sparse import csr_matrix
 from sklearn.tree import DecisionTreeClassifier
 
 from DAJIN2.core.preprocess.error_correction.strand_bias_handler import is_strand_biased
@@ -71,16 +72,13 @@ def annotate_strand_bias_by_labels(path_sample: Path, labels: list[int], strand_
     return determine_strand_biases(strand_counts_by_labels, strand_sample)
 
 
-def prepare_training_testing_sets(labels, scores, strand_biases) -> tuple[list, list, list]:
+def prepare_training_testing_sets(
+    labels: list[int], scores: csr_matrix, strand_biases: dict[int, bool]
+) -> tuple[csr_matrix, list[int], csr_matrix]:
     """Prepare training and testing datasets based on strand biases."""
-    train_data, train_labels, test_data = [], [], []
-    for label, score in zip(labels, scores):
-        if strand_biases[label]:
-            test_data.append(score)
-        else:
-            train_data.append(score)
-            train_labels.append(label)
-    return train_data, train_labels, test_data
+    is_biased = np.array([strand_biases[label] for label in labels], dtype=bool)
+    train_labels = [label for label in labels if not strand_biases[label]]
+    return scores[np.flatnonzero(~is_biased)], train_labels, scores[np.flatnonzero(is_biased)]
 
 
 def train_decision_tree(train_data, train_labels) -> DecisionTreeClassifier:
@@ -100,7 +98,7 @@ def allocate_labels(labels: list[int], strand_biases: dict[str, bool], dtree, te
 
 
 def remove_biased_clusters(
-    path_sample: Path, path_score_sample: Path, labels: list[int], strand_sample: dict[str, int]
+    path_sample: Path, scores: csr_matrix, labels: list[int], strand_sample: dict[str, int]
 ) -> list[int]:
     """Remove clusters with strand bias by re-labeling based on decision tree predictions.
     Continue until at least one of the samples exhibits strand bias (i.e., do not calculate if all samples exhibit strand bias or, if none of the samples exhibit strand bias) and
@@ -112,7 +110,6 @@ def remove_biased_clusters(
     labels_corrected = labels
     while len(set(strand_biases.values())) > 1 and iteration_count < 1000:
         # Re-allocation of labels of biased clusters to unbiased clusters
-        scores = (np.array(score, dtype=np.float32) for score in fileio.read_jsonl(path_score_sample))
         train_data, train_labels, test_data = prepare_training_testing_sets(labels, scores, strand_biases)
         dtree = train_decision_tree(train_data, train_labels)
         labels_corrected = allocate_labels(labels, strand_biases, dtree, test_data)
