@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -67,9 +66,9 @@ def test_convert_to_posix():
 ########################################################################
 
 
-def test_write_jsonl():
+def test_write_jsonl(tmp_path):
     data_list = [{"name": "Alice", "age": 30}, {"name": "Bob", "age": 25}]
-    test_filename = "test_output.json"
+    test_filename = tmp_path / "test_output.json"
     fileio.write_jsonl(file_path=test_filename, data=data_list)
     # Verify if the file has been written correctly
     with open(test_filename) as f:
@@ -79,8 +78,6 @@ def test_write_jsonl():
         loaded_data2 = json.loads(lines[1].strip())
         assert loaded_data1 == {"name": "Alice", "age": 30}
         assert loaded_data2 == {"name": "Bob", "age": 25}
-    # remove test file
-    os.remove(test_filename)
 
 
 ########################################################################
