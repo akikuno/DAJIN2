@@ -53,6 +53,9 @@
 - Fix false alleles that lack a substitution shared by many reads (e.g. in homozygous samples). Bases misread or lost at the substitution are now regarded as sequencing errors when they are infrequent.
   Reads with the same base as the control at the substitution can still be reported as a minor allele, because they cannot be distinguished from unedited reads.
 
+- Fix false alleles caused by sequencing errors near an insertion or a deletion shared by many reads (e.g. in homozygous or compound heterozygous samples).
+  Reads whose sequence around the insertion or deletion is infrequent and differs by one or two bases from a much more frequent one are now assigned to the allele of the latter.
+
 - Fix minor alleles that were merged into a more abundant allele, because the search for the number of clusters stopped too early (e.g. an allele with a 6-base insertion next to an allele with a 5-base deletion).
 
 - Fix additional mutations that were missed when all the reads have another mutation in common (e.g. all the reads have a substitution, and 40% of them have one more).
