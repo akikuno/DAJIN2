@@ -23,7 +23,7 @@
 
 - Exclude undetermined reads, which match two or more alleles equally well, from `Percent of reads`. These reads were previously assigned to one of the alleles.
   - `read_summary.xlsx` shows `Number of undetermined reads`, `Percent of undetermined reads`, and `Alleles of undetermined reads` for each sample.
-  - To calculate a percentage with all the classified reads as the denominator, multiply `Percent of reads` by (100 - `Percent of undetermined reads`) / 100.
+  - To estimate a percentage with all the classified reads as the denominator, multiply `Percent of reads` by (100 - `Percent of undetermined reads`) / 100. This is slightly larger than the actual percentage when minor alleles (fewer than 5 reads or 0.5%) are removed, because `Percent of reads` is adjusted to 100% after their removal.
 
 - Batch mode finishes with an error when any sample fails, after the remaining samples are analyzed. The names of all the failed samples are reported.
 
@@ -36,7 +36,7 @@
 
 ## 🐛 Bug Fixes
 
-- Reduce false alleles caused by sequencing errors. Mutations are now reported only when their excess over the control cannot be explained by chance (one-sided Fisher's exact test, 0.05 / allele length for each type of mutation).
+- Reduce false alleles caused by sequencing errors. Candidates of mutations, which are used to divide reads into alleles, are now limited to those whose excess over the control cannot be explained by chance (one-sided Fisher's exact test, 0.05 / allele length for each type of mutation).
   Substitutions are evaluated for each base, so an error such as T>C is no longer reported together with a true T>G at the same position.
 
 - Fix substitutions of about 5% that were missed in some samples, and insertions next to a homopolymer that were discarded as sequencing errors even when most reads had them.
@@ -49,7 +49,14 @@
 
 - Fix minor alleles that were merged into a more abundant allele, because the search for the number of clusters stopped too early (e.g. an allele with a 6-base insertion next to an allele with a 5-base deletion).
 
-- Do not describe unknown bases (`N`) inside an allele as mutations in VCF files.
+- Fix additional mutations that were missed when all the reads have another mutation in common (e.g. all the reads have a substitution, and 40% of them have one more).
+
+- Fix the report depending on the order of alleles in the FASTA file when all the reads match two or more alleles equally well. An allele that no read supports could be reported as `intact` at 100%.
+  A base different from both the control and the allele at the designed mutation (e.g. `C` where the control has `T` and the allele has `G`) is now included in the sequence of the allele.
+
+- Do not include the outputs of failed samples in the reports of batch mode, and analyze the remaining samples even when a sample fails on the way of saving its results.
+
+- Do not describe unknown bases (`N`) inside an allele as mutations in VCF files, when the allele is described by its annotation on the control.
 
 - Fix batch mode waiting forever, or finishing without an error, when a process is killed (e.g. due to insufficient memory).
 

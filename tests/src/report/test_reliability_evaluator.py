@@ -75,6 +75,13 @@ def test_calc_percent_of_reads_with_other_large_svs(read, major_reads, expected)
     assert reliability_evaluator.calc_percent_of_reads_with_other_large_svs(result_sample) == {1: expected}
 
 
+def test_calc_percent_of_reads_with_other_large_svs_does_not_depend_on_the_order_of_reads():
+    intact, deletion = ",".join(["=A"] * 200), ",".join(["=A"] * 50 + ["+C|-A"] + ["-A"] * 49 + ["=A"] * 100)
+    reads = [{"LABEL": 1, "MIDSV": midsv} for midsv in [intact] * 50 + [deletion] * 51]
+    for result_sample in (reads, reads[::-1]):
+        assert reliability_evaluator.calc_percent_of_reads_with_other_large_svs(result_sample) == {1: 0}
+
+
 def test_calc_percent_of_reads_with_other_large_svs_when_all_mutations_are_diverse():
     result_sample = [{"LABEL": 1, "MIDSV": ",".join(_tags(deletion=(i * 60, 60)))} for i in range(5)]
     assert reliability_evaluator.calc_percent_of_reads_with_other_large_svs(result_sample) == {1: 100.0}

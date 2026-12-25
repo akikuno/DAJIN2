@@ -10,6 +10,7 @@ This module provides advanced mutation analysis specifically for consensus seque
 
 from __future__ import annotations
 
+from collections import Counter
 from itertools import groupby
 from pathlib import Path
 
@@ -60,6 +61,33 @@ def get_thresholds(path_indels_normalized_sample, path_indels_normalized_control
         threshold = kmeans.cluster_centers_.mean()
         thresholds[mut] = max(threshold, 10)
     return thresholds
+
+
+def extract_loci_with_third_base(
+    path_midsv_sample: Path, path_midsv_control: Path, values_sample: np.ndarray, values_control: np.ndarray
+) -> set[int]:
+    """
+    Extract loci at which the allele, most of the sample reads, and most of the control reads have different bases.
+
+    The control reads differ from the allele at the loci of its designed mutations. When the sample has a third base,
+    it cannot be found by comparing the percentages of substitutions. Loci at which the sample and the control have
+    the same base are not included, because the difference is derived from the sequence given by the user.
+    """
+    loci = np.flatnonzero((np.asarray(values_sample) > 50) & (np.asarray(values_control) > 50)).tolist()
+    if not loci:
+        return set()
+
+    def call_major_substitutions(path_midsv: Path) -> list[str]:
+        counts = [Counter() for _ in loci]
+        for record in fileio.read_jsonl(path_midsv):
+            midsv_tags = record["MIDSV"].split(",")
+            for count, i in zip(counts, loci):
+                if midsv_tags[i].startswith("*"):
+                    count[midsv_tags[i]] += 1
+        return [count.most_common(1)[0][0] for count in counts]
+
+    substitutions = zip(call_major_substitutions(path_midsv_sample), call_major_substitutions(path_midsv_control))
+    return {i for i, (sample, control) in zip(loci, substitutions) if sample != control}
 
 
 def extract_path_control(tempdir: Path, control_name: str, sample_name: str, allele: str) -> Path:
@@ -154,6 +182,13 @@ def cache_mutation_loci(ARGS, clust_sample: list[dict], no_filter: bool = False)
         )
         anomal_loci: dict[str, set[int]] = extract_anomal_loci(
             indels_normalized_sample, indels_normalized_control, thresholds, is_consensus=True
+        )
+
+        anomal_loci["*"] = anomal_loci["*"] | extract_loci_with_third_base(
+            path_consensus_sample,
+            Path(path_consensus, "control.jsonl"),
+            indels_normalized_sample["*"],
+            indels_normalized_control["*"],
         )
 
         # Merge all mutations and knockin loci

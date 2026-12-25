@@ -96,8 +96,7 @@ def optimize_labels(X: spmatrix, coverage_sample: int, coverage_control: int) ->
         labels_sample = labels_all[:coverage_sample]
         labels_control = labels_all[coverage_sample:]
 
-        # The reads of the sample are not divided further when they differ from the control in the same way
-        if count_number_of_clusters(labels_control, coverage_control) > 1 or len(set(labels_sample)) == 1:
+        if count_number_of_clusters(labels_control, coverage_control) > 1:
             break
 
         current_silhouette_score = calc_silhouette_score(X_unique, row_indices, labels_all)

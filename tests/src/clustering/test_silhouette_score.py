@@ -59,6 +59,13 @@ def test_optimize_labels_when_all_unique_reads_are_separated():
     assert len(set(labels)) == len(unique_rows)
 
 
+def test_optimize_labels_divides_reads_with_a_common_mutation():
+    X = csr_matrix([[100, 0]] * 120 + [[100, 40]] * 80 + [[0, 0]] * 200)
+    labels = optimize_labels(X, 200, 200)
+    assert len(set(labels[:120])) == len(set(labels[120:])) == 1
+    assert labels[0] != labels[-1]
+
+
 def test_optimize_labels_continues_after_temporary_decrease_of_silhouette():
     """Reads with an insertion (18) must be separated from reads without mutations (49)."""
     unique_rows = np.array(

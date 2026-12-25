@@ -41,6 +41,7 @@ def build_cases(rng: random.Random) -> dict[str, Case]:
     small_insertion = control[:1204] + "GGATTC" + control[1204:]
     left_loxp = control[:800] + LOXP + control[800:]
     flox = control[:800] + LOXP + control[800:1700] + LOXP + control[1700:]
+    target = substitute(control, [1203])
     dense = [1200 + i for i in (0, 3, 5, 9, 12, 16, 20, 27, 33, 40)]
 
     def mix(sequences: dict[str, tuple[str, float]], alleles: dict[str, str] | None = None) -> Case:
@@ -53,6 +54,12 @@ def build_cases(rng: random.Random) -> dict[str, Case]:
         "substitution": mix({"substitution": (substitute(control, [1203]), 50)}),
         "low_frequency_substitution": mix({"substitution": (substitute(control, [1203]), 5)}),
         "small_indels": mix({"deletion5": (small_deletion, 30), "insertion6": (small_insertion, 20)}),
+        "shared_substitution": mix(
+            {
+                "substitution": (substitute(control, [1203]), 60),
+                "two_substitutions": (substitute(control, [1203, 1500]), 40),
+            }
+        ),
         "dense_substitutions": mix({"dense": (substitute(control, dense), 50)}),
         "large_deletion": mix({"deletion800": (control[:900] + control[1700:], 50)}),
         "large_insertion": mix({"insertion400": (control[:1204] + random_sequence(rng, 400) + control[1204:], 50)}),
@@ -61,8 +68,9 @@ def build_cases(rng: random.Random) -> dict[str, Case]:
         "flox_with_substitution": mix(
             {"flox": (flox, 40), "flox_substitution": (substitute(flox, [1203]), 30)}, {"flox": flox}
         ),
-        "known_substitution": mix(
-            {"target": (substitute(control, [1203]), 50)}, {"target": substitute(control, [1203])}
+        "known_substitution": mix({"target": (target, 50)}, {"target": target}),
+        "known_substitution_with_deletion": mix(
+            {"target": (target, 5), "target_deletion": (target[:1210] + target[1211:], 40)}, {"target": target}
         ),
     }
 

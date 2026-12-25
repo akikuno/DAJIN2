@@ -44,14 +44,15 @@ def merge_minor_alleles(score_of_each_alleles: list[dict], threshold: int = 5) -
     between an allele that exists in the sample and one that does not are assigned to the former.
     Reads aligned only to removed alleles are excluded entirely. They cannot be relabeled as another allele because
     their MIDSV describes the removed allele, whose length differs. The last remaining allele is kept even if it is minor.
+    When the numbers of reads are the same, the control allele is kept, because no read supports the other alleles more.
     """
     while True:
         allele_counts = count_reads_of_best_alleles(score_of_each_alleles)
         minor_alleles = [allele for allele, count in allele_counts.items() if count < threshold]
         if not minor_alleles or len(allele_counts) == 1:
             return score_of_each_alleles
-        # Alleles listed earlier are kept when the numbers of reads are the same
-        removed_allele = min(reversed(minor_alleles), key=lambda allele: allele_counts[allele])
+        # Alleles other than control are kept in the order of the input when the numbers of reads are the same
+        removed_allele = min(reversed(minor_alleles), key=lambda allele: (allele_counts[allele], allele == "control"))
         score_of_each_alleles = [score for score in score_of_each_alleles if score["ALLELE"] != removed_allele]
 
 

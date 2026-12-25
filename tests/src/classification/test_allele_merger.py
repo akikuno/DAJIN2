@@ -101,6 +101,12 @@ def test_ties_with_an_allele_without_its_own_reads_are_assigned_to_the_other():
         assert _count_reads(scores) == ({"a": 26}, 0)
 
 
+def test_control_is_kept_when_all_reads_are_ties():
+    for order in (("control", "target"), ("target", "control")):
+        scores = [s for i in range(10) for s in _scores(f"read{i}", **dict.fromkeys(order, 9))]
+        assert _count_reads(scores) == ({"control": 10}, 0)
+
+
 def test_reads_are_not_lost_when_all_of_them_are_ties():
     scores = [s for i in range(10) for s in _scores(f"read{i}", a=9, b=9)]
     assert _count_reads(scores) == ({"a": 10}, 0)
