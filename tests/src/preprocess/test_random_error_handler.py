@@ -33,3 +33,20 @@ def test_differences_by_chance_are_errors_but_minor_alleles_are_not():
 def test_loci_without_reads_are_errors():
     empty = _counts(0, {})
     assert extract_random_errors(empty, empty, {"-": {1}, "+": set(), "*": set()})["-"] == {1}
+
+
+def test_loci_are_errors_when_the_whole_sample_has_more_errors_than_the_control():
+    control = _counts(1000, {100: 28, 200: 10}, error=8)
+    sample = _counts(1000, {100: 84, 200: 100}, error=16)  # 100: twice as many errors, 200: a true allele
+    loci = {"-": {100, 200}, "+": set(), "*": set()}
+
+    assert extract_random_errors(sample, control, loci)["-"] == set()
+    assert extract_random_errors(sample, control, loci, {"-": 2.5, "+": 1.0, "*": 1.0})["-"] == {100}
+
+
+def test_error_ratio_does_not_exceed_the_coverage():
+    control = _counts(100, {100: 60})
+    sample = _counts(100, {100: 100})
+    loci = {"-": {100}, "+": set(), "*": set()}
+
+    assert extract_random_errors(sample, control, loci, {"-": 3.0, "+": 1.0, "*": 1.0})["-"] == {100}

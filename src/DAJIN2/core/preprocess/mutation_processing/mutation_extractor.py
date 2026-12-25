@@ -14,6 +14,7 @@ from DAJIN2.core.preprocess.error_correction.substitution_error_handler import (
 )
 from DAJIN2.core.preprocess.mutation_processing.anomaly_detector import extract_anomal_loci, extract_evident_loci
 from DAJIN2.core.preprocess.mutation_processing.indel_counter import (
+    calc_error_ratios,
     count_small_mutations,
     minimize_mutation_counts,
     normalize_indels,
@@ -90,22 +91,28 @@ def extract_mutation_loci(
         indels_normalized_sample, indels_normalized_control, thresholds, is_consensus
     )
 
+    error_ratios = None
     if not is_consensus:
         # Large mutations are not counted, because diverse large deletions increase the deletions in wide regions
         small_mutations_sample = normalize_indels(
             count_small_mutations(fileio.read_jsonl(path_midsv_sample), sequence)
         )
+        error_ratios = calc_error_ratios(small_mutations_sample, fileio.load_pickle(path_indels_normalized_control))
         ambiguous_loci = extract_loci_around_major_indels(small_mutations_sample, indels_normalized_control)
         for mut in ("*", "+", "-"):
             evident_loci = extract_evident_loci(
-                small_mutations_sample[mut], indels_normalized_control[mut], MIN_EXCESS_OF_MUTATIONS
+                small_mutations_sample[mut],
+                indels_normalized_control[mut] * error_ratios[mut],
+                MIN_EXCESS_OF_MUTATIONS,
             )
             anomal_loci[mut] = anomal_loci[mut] | (evident_loci if mut == "*" else evident_loci - ambiguous_loci)
 
     # Discard loci whose difference from the control can be explained by chance
     indels_count_sample = fileio.load_pickle(path_indels_count_sample)
     indels_count_control = fileio.load_pickle(path_indels_count_control)
-    random_errors: dict[str, set[int]] = extract_random_errors(indels_count_sample, indels_count_control, anomal_loci)
+    random_errors: dict[str, set[int]] = extract_random_errors(
+        indels_count_sample, indels_count_control, anomal_loci, error_ratios
+    )
     substitution_errors: dict[int, set[str]] = extract_substitution_errors(
         path_midsv_sample, path_midsv_control, indels_count_sample["="], indels_count_control["="], anomal_loci["*"]
     )
