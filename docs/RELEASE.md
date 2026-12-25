@@ -12,7 +12,7 @@
 
 <!-- ############################################################# # -->
 
-# v0.9.6 (yyyy-mm-dd)
+# v0.9.6 (2026-12-26)
 
 > [!IMPORTANT]
 > **Please update if you use `DAJIN2 gui`, or if you run batch files made by others.** All the previous versions could delete directories outside `DAJIN_Results`.
