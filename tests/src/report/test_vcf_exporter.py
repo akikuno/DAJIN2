@@ -11,6 +11,7 @@ for module_name in ("pysam", "cstag", "mappy", "wslPath"):
         sys.modules[module_name] = types.SimpleNamespace()
 
 from src.DAJIN2.core import report
+from src.DAJIN2.utils.allele_handler import to_allele_key
 from src.DAJIN2.utils.midsv_handler import revcomp_midsvs
 
 
@@ -26,14 +27,14 @@ def test_midsv_to_vcf_records_insertion_uses_left_anchor_position():
     assert record["INFO"]["SVLEN"] == 2
 
 
-def test_midsv_to_vcf_records_deletion_uses_deleted_base_position_and_end():
+def test_midsv_to_vcf_records_deletion_uses_preceding_base_position_and_end():
     midsv_tags = ["=A", "-G", "-T", "=G"]
     records = report.vcf_exporter._midsv_to_vcf_records(midsv_tags, "chr1", 0, "allele01", 50)
 
     assert len(records) == 1
     record = records[0]
-    assert record["POS"] == 2
-    assert record["REF"] == "G"
+    assert record["POS"] == 1
+    assert record["REF"] == "A"
     assert record["ALT"] == "<DEL>"
     assert record["INFO"]["SVLEN"] == -2
     assert record["INFO"]["SEQ"] == "GT"
@@ -46,8 +47,8 @@ def test_midsv_to_vcf_records_deletion_with_offset_sets_expected_coordinates():
 
     assert len(records) == 1
     record = records[0]
-    assert record["POS"] == 102
-    assert record["REF"] == "G"
+    assert record["POS"] == 101
+    assert record["REF"] == "A"
     assert record["INFO"]["END"] == 102
 
 
@@ -148,3 +149,63 @@ def test_convert_records_to_genomic_coordinates_minus_strand_uses_right_anchor_f
     assert record["ALT"] == "CC"
     assert record["INFO"]["SEQ"] == "C"
     assert report.vcf_exporter._format_info(record["INFO"]) == "TYPE=INS;SVLEN=1;SEQ=C;QNAME=allele01"
+
+
+def test_midsv_to_vcf_records_deletion_following_insertion():
+    midsv_tags = ["=A", "+T|+T|-C", "-G", "=T"]
+    records = report.vcf_exporter._midsv_to_vcf_records(midsv_tags, "chr1", 0, "allele01", 50)
+
+    assert [(r["POS"], r["REF"], r["ALT"]) for r in records] == [(1, "A", "ATT"), (1, "A", "<DEL>")]
+    assert records[1]["INFO"]["SEQ"] == "CG"
+    assert records[1]["INFO"]["END"] == 3
+
+
+def test_midsv_to_vcf_records_ignores_unsequenced_ends():
+    midsv_tags = ["=N", "=N", "=A", "=N", "=C", "=N"]
+    records = report.vcf_exporter._midsv_to_vcf_records(midsv_tags, "chr1", 0, "allele01", 50)
+
+    assert [(r["POS"], r["INFO"]["SVLEN"]) for r in records] == [(3, -1)]
+
+
+def test_inversion_on_minus_strand_uses_preceding_base_position():
+    midsv_tags = ["=A", "=c", "=g", "=t", "=A"]
+    records = report.vcf_exporter._midsv_to_vcf_records(midsv_tags, "chr1", 0, "allele01", 50)
+    coordinates = {"chrom": "chr1", "start": 101, "end": 105, "strand": "-"}
+    record = report.vcf_exporter._convert_records_to_genomic_coordinates(records, coordinates)[0]
+
+    assert (record["POS"], record["INFO"]["END"], record["REF"]) == (101, 104, "T")
+
+
+def test_export_to_vcf_reports_predicted_inversion(tmp_path):
+    control_sequence = "AACCGGTTACGTTGCA"
+    path_fasta = tmp_path / "sample" / "fasta" / f"{to_allele_key('control')}.fasta"
+    path_fasta.parent.mkdir(parents=True)
+    path_fasta.write_text(f">control\n{control_sequence}\n")
+    # The bases in the inverted region are those of the inversion allele: revcomp("CGGTTA") = "TAACCG"
+    midsv_tags = ["=A", "=A", "=C", *[f"={base}" for base in "taaccg"], *[f"={base}" for base in "CGTTGCA"]]
+
+    report.vcf_exporter.export_to_vcf(tmp_path, "sample", None, {"allele01|inversion01|SV|100%": midsv_tags})
+
+    path_vcf = next((tmp_path / "report" / "VCF" / "sample").glob("*.vcf"))
+    records = [line.split("\t") for line in path_vcf.read_text().splitlines() if not line.startswith("#")]
+    assert len(records) == 1
+    assert records[0][1] == "3"
+    assert records[0][3:5] == ["C", "<INV>"]
+    assert "SVLEN=6;SEQ=CGGTTA" in records[0][7]
+
+
+def test_deletion_on_minus_strand_uses_preceding_base_position():
+    midsv_tags = ["=A", "-C", "-G", "=T", "=A"]
+    records = report.vcf_exporter._midsv_to_vcf_records(midsv_tags, "chr1", 0, "allele01", 50)
+    coordinates = {"chrom": "chr1", "start": 101, "end": 105, "strand": "-"}
+    record = report.vcf_exporter._convert_records_to_genomic_coordinates(records, coordinates)[0]
+
+    # The plus strand is T(101) A(102) C(103) G(104) T(105), and C(103)-G(104) is deleted.
+    assert (record["POS"], record["INFO"]["END"], record["REF"]) == (102, 104, "A")
+    assert record["INFO"]["SEQ"] == "CG"
+
+
+def test_deletion_from_first_base_has_unknown_preceding_base():
+    records = report.vcf_exporter._midsv_to_vcf_records(["-A", "=C"], "chr1", 0, "allele01", 50)
+
+    assert [(r["POS"], r["REF"], r["INFO"]["END"]) for r in records] == [(0, "N", 1)]

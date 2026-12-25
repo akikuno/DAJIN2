@@ -40,6 +40,12 @@ def test_count_strand_by_label(samples, labels, expected):
         ({1: {"+": 100, "-": 1}}, {"+": 100, "-": 100}, {1: True}),
         # No bias: statistically significant, but ratio 0.25 is treated as not skewed
         ({1: {"+": 50, "-": 150}}, {"+": 150, "-": 50}, {1: False}),
+        # No bias: the library itself is almost single-stranded, although the p-value is significant
+        ({1: {"+": 2370, "-": 0}, 2: {"+": 2363, "-": 25}}, {"+": 4733, "-": 25}, {1: False, 2: False}),
+        # Bias: a cluster on the opposite strand of an almost single-stranded library
+        ({1: {"+": 5, "-": 20}}, {"+": 4733, "-": 25}, {1: True}),
+        # Bias: a plus-strand-only cluster in a moderately skewed library
+        ({1: {"+": 200, "-": 0}}, {"+": 700, "-": 300}, {1: True}),
     ],
 )
 def test_determine_strand_biases(strand_counts_by_labels, strand_sample, expected):

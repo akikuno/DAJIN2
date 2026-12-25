@@ -3,9 +3,9 @@ from __future__ import annotations
 from collections import defaultdict
 from pathlib import Path
 
-from scipy.stats import fisher_exact
 from sklearn.tree import DecisionTreeClassifier
 
+from DAJIN2.core.preprocess.error_correction.strand_bias_handler import is_strand_biased
 from DAJIN2.utils import fileio
 
 """
@@ -56,19 +56,11 @@ def count_strand_by_label(samples: dict[str, str], labels: list[int]) -> dict[in
 def determine_strand_biases(
     strand_counts_by_labels: dict[int, dict[str, int]], strand_sample: dict[str, int]
 ) -> dict[int, bool]:
-    """Determine strand biases based on positive strand counts."""
-    strand_biases = {}
-    for label, strand_counts in strand_counts_by_labels.items():
-        # numerical bias detection
-        plus_ratio = strand_counts["+"] / (strand_counts["+"] + strand_counts["-"])
-        is_biased_ratio = False if 0.2 < plus_ratio < 0.8 else True
-        # statistical bias detection
-        table = [[strand_counts["+"], strand_counts["-"]], [strand_sample["+"], strand_sample["-"]]]
-        res = fisher_exact(table, alternative="two-sided")
-
-        strand_biases[label] = is_biased_ratio and res.pvalue < 0.01
-
-    return strand_biases
+    """Determine whether each label is skewed to one strand relative to the whole sample."""
+    return {
+        label: is_strand_biased(strand_counts, strand_sample)
+        for label, strand_counts in strand_counts_by_labels.items()
+    }
 
 
 def annotate_strand_bias_by_labels(path_sample: Path, labels: list[int], strand_sample: dict[str, int]) -> bool:

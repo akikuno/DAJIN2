@@ -8,27 +8,31 @@ from DAJIN2.utils import fileio
 from DAJIN2.utils.allele_handler import to_allele_key
 
 
-def calc_match(midsv_tags: str) -> int:
+def calc_match(midsv_tags: str, duplicated_length: int = 0) -> int:
     """
-    Calculate match score from MIDSV tags.
-    1. Perfect match: 0
-    2. Mismatch (insertion, deletion, inversion): -1 per event
+    Calculate how well an allele explains a whole read: matched bases minus deleted bases.
+
+    For a given read, this ranks alleles in the same order as the negative edit cost
+        -(substitutions + insertions + inverted bases + unaligned read bases + deletions),
+    because every read base is either matched or one of the first four, and the read length is constant.
+
+    Counting only the mismatches is not sufficient. Read bases that are not aligned to the allele are
+    absent from the MIDSV tags, so shorter alleles would be favored simply for having fewer bases to compare.
+    Unknown bases ("=N") are not evidence for the allele and are not counted as matches.
+
+    Split alignments can place the same read bases on two reference positions. Only one of them is a match and
+    the other is a deletion, so each duplicated base is subtracted twice.
     """
-    mismatch_score = 0
-
-    mismatch_score += midsv_tags.count("+")  # insertion
-    mismatch_score += midsv_tags.count("-")  # deletion
-    mismatch_score += midsv_tags.count("*")  # substitution
-    mismatch_score += sum(tags.islower() for tags in midsv_tags)  # inversion
-
-    return -mismatch_score
+    num_matches = sum(midsv_tags.count(f"={base}") for base in "ACGT")
+    num_deletions = midsv_tags.count("-")
+    return num_matches - num_deletions - 2 * duplicated_length
 
 
 def score_allele(path_midsv: Path, allele: str) -> list[dict]:
     midsv_sample = fileio.read_jsonl(path_midsv)
     scored_alleles = []
     for dict_midsv in midsv_sample:
-        score = calc_match(dict_midsv["MIDSV"])
+        score = calc_match(dict_midsv["MIDSV"], dict_midsv.get("DUPLICATED_LENGTH", 0))
         dict_midsv.update({"SCORE": score, "ALLELE": allele})
         scored_alleles.append(dict_midsv)
 

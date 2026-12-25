@@ -29,3 +29,11 @@ def test_validate_columns_extra_not_accepted():
         match='Accepted header names of test_filepath are "sample", "control", "allele", "name", "genome", "genome_coordinate", or "bed".',
     ):
         main.validate_headers_of_batch_file(columns, "test_filepath")
+
+
+def test_execute_batch_mode_rejects_empty_required_values(tmp_path):
+    path_batch = tmp_path / "batch.csv"
+    path_batch.write_text("sample,control,allele,name\ns1,c,a,n1\ns2,  ,a,n2\n")
+
+    with pytest.raises(ValueError, match="control"):
+        main.execute_batch_mode({"file": str(path_batch)})

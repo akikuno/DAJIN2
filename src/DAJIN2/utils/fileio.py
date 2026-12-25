@@ -67,11 +67,13 @@ def write_jsonl(data: list[dict] | Iterator[dict], file_path: str | Path) -> Non
 def _clean_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     """
     1. Strip whitespace from column names and string values in all cells.
-    2. Remove NaN records
+    2. Remove empty rows
+    3. Convert empty cells to None
     """
     df.columns = df.columns.str.strip()  # ← Remove spaces from column names
     df = df.map(lambda x: x.strip() if isinstance(x, str) else x)
-    return df.dropna()  # ← Remove NaN records
+    df = df.dropna(how="all")
+    return df.astype(object).where(df.notna(), None)
 
 
 def read_xlsx(file_path: str | Path) -> list[dict[str, str]]:

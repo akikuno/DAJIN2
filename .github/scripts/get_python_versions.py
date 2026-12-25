@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 def read_python_constraint(pyproject_path: str = "pyproject.toml") -> str:
-    """Read the Python version constraint (e.g. '>=3.10,<3.13') from pyproject.toml."""
+    """Read the Python version constraint (e.g. '>=3.11,<3.14') from pyproject.toml."""
     text = Path(pyproject_path).read_text(encoding="utf-8")
     for pattern in [
         r'^\s*requires-python\s*=\s*"([^"]+)"',
@@ -22,7 +22,7 @@ def read_python_constraint(pyproject_path: str = "pyproject.toml") -> str:
 
 
 def expand_python_versions(constraint: str) -> list[str]:
-    """Expand a constraint like '>=3.10,<3.13' into ['3.10', '3.11', '3.12']."""
+    """Expand a constraint like '>=3.11,<3.14' into ['3.11', '3.12', '3.13']."""
     operators = re.findall(r"(>=|<=|>|<|==|!=)\s*(\d+)\.(\d+)", constraint)
     if not operators:
         raise RuntimeError(f"Could not parse version constraint: {constraint!r}")

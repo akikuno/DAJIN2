@@ -59,7 +59,7 @@ DAJIN2は、ターゲットシーケンシングを用いた、ゲノム編集�
 
 ### ソフトウェア
 
-- Python 3.10-3.12
+- Python 3.11-3.13
 - Unix環境（Linux、macOS、WSL2など）
 
 >[!IMPORTANT]

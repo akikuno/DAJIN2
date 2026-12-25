@@ -186,6 +186,15 @@ def split_html_tags(highlight_sv_allele: list[str]) -> list[str]:
 ###############################################################################
 
 
+def _color_base_after_insertion(tag: str) -> str:
+    """Color the reference base that follows an insertion, which can itself be deleted or substituted."""
+    if tag.startswith("-"):
+        return f"<span class='Del'>{tag[-1]}</span>"
+    if tag.startswith("*"):
+        return f"<span class='Sub'>{tag[-1]}</span>"
+    return tag[-1]
+
+
 def embed_mutations_to_html(highlight_sv_allele: list[str]) -> list[str]:
     idx = 0
     html_parts = ["<p class='p_seq'>"]
@@ -202,7 +211,9 @@ def embed_mutations_to_html(highlight_sv_allele: list[str]) -> list[str]:
         if tag_sample.startswith("+"):
             insertions, last_tag = tag_sample.split("|")[:-1], tag_sample.split("|")[-1]
             insertions = "".join(ins[-1] for ins in insertions)
-            html_parts.append("<span class='Ins'>" + "".join(insertions) + "</span>" + last_tag[-1])
+            html_parts.append(
+                "<span class='Ins'>" + "".join(insertions) + "</span>" + _color_base_after_insertion(last_tag)
+            )
             idx += 1
             continue
 
@@ -240,7 +251,9 @@ def embed_mutations_to_html(highlight_sv_allele: list[str]) -> list[str]:
                 elif tag_inversion.startswith("+"):  # Insertion
                     tag_insertion, tag_last = tag_inversion.split("|")[:-1], tag_inversion.split("|")[-1]
                     insertion = "".join(ins[-1] for ins in tag_insertion)
-                    inversions.append("<span class='Ins'>" + "".join(insertion) + "</span>" + tag_last[-1])
+                    inversions.append(
+                        "<span class='Ins'>" + "".join(insertion) + "</span>" + _color_base_after_insertion(tag_last)
+                    )
                 else:
                     inversions.append(tag_inversion[-1])
                 idx += 1
