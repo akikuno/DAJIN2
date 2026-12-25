@@ -22,7 +22,7 @@
 ## 💥 Breaking
 
 - Exclude undetermined reads, which match two or more alleles equally well, from `Percent of reads`. These reads were previously assigned to one of the alleles.
-  - `read_summary.xlsx` shows `Number of undetermined reads` and `Percent of undetermined reads` for each sample.
+  - `read_summary.xlsx` shows `Number of undetermined reads`, `Percent of undetermined reads`, and `Alleles of undetermined reads` for each sample.
   - To calculate a percentage with all the classified reads as the denominator, multiply `Percent of reads` by (100 - `Percent of undetermined reads`) / 100.
 
 - Batch mode finishes with an error when any sample fails, after the remaining samples are analyzed. The names of all the failed samples are reported.

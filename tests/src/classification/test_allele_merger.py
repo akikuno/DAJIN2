@@ -84,7 +84,7 @@ def _count_reads(scores: list[dict]) -> tuple[dict[str, int], int]:
         if score["QNAME"] not in best or best[score["QNAME"]]["SCORE"] < score["SCORE"]:
             best[score["QNAME"]] = score
     alleles = [score["ALLELE"] for score in best.values()]
-    return {allele: alleles.count(allele) for allele in sorted(set(alleles))}, len(undetermined)
+    return {allele: alleles.count(allele) for allele in sorted(set(alleles))}, sum(undetermined.values())
 
 
 def test_undetermined_reads_do_not_depend_on_the_order_of_alleles():
@@ -104,3 +104,15 @@ def test_ties_with_an_allele_without_its_own_reads_are_assigned_to_the_other():
 def test_reads_are_not_lost_when_all_of_them_are_ties():
     scores = [s for i in range(10) for s in _scores(f"read{i}", a=9, b=9)]
     assert _count_reads(scores) == ({"a": 10}, 0)
+
+
+def test_undetermined_reads_are_counted_for_each_combination_of_alleles():
+    best_alleles = [["a"], ["b", "a"], ["a", "b"], ["c", "b"], ["a", "b", "c"]]
+    scores = [
+        {"QNAME": f"read{i}", "ALLELE": allele, "SCORE": 10}
+        for i, alleles in enumerate(best_alleles)
+        for allele in alleles
+    ]
+    determined, undetermined = split_undetermined_reads(scores)
+    assert [score["QNAME"] for score in determined] == ["read0"]
+    assert undetermined == {("a", "b"): 2, ("b", "c"): 1, ("a", "b", "c"): 1}

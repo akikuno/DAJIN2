@@ -189,7 +189,11 @@ def test_undetermined_reads_are_added_to_each_row(tmp_path):
     for sample, readnum, percent in (("s1", 3, 0.3), ("s2", 0, 0.0)):
         directory = tmp_path / sample / "classification"
         directory.mkdir(parents=True)
-        fileio.save_pickle({"READNUM": readnum, "PERCENT": percent}, directory / "undetermined.pickle")
+        alleles = {("control", "flox"): readnum - 1, ("flox", "target"): 1} if readnum else {}
+        undetermined = {"READNUM": readnum, "PERCENT": percent, "ALLELES": alleles}
+        fileio.save_pickle(undetermined, directory / "undetermined.pickle")
     rows = report_generator.add_undetermined_reads([{"Sample": "s1"}, {"Sample": "s1"}, {"Sample": "s2"}], tmp_path)
     assert [row["Number of undetermined reads"] for row in rows] == [3, 3, 0]
     assert [row["Percent of undetermined reads"] for row in rows] == [0.3, 0.3, 0.0]
+    pairs = "control / flox: 2, flox / target: 1"
+    assert [row["Alleles of undetermined reads"] for row in rows] == [pairs, pairs, ""]

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from itertools import groupby
 
@@ -55,10 +55,18 @@ def merge_minor_alleles(score_of_each_alleles: list[dict], threshold: int = 5) -
         score_of_each_alleles = [score for score in score_of_each_alleles if score["ALLELE"] != removed_allele]
 
 
-def split_undetermined_reads(score_of_each_alleles: list[dict]) -> tuple[list[dict], set[str]]:
-    """Separate the reads that match two or more alleles equally well. They are not evidence for any of the alleles."""
-    undetermined_reads = {
-        qname for qname, group in group_scores_by_qname(score_of_each_alleles) if len(extract_best_alleles(group)) > 1
-    }
+def split_undetermined_reads(score_of_each_alleles: list[dict]) -> tuple[list[dict], dict[tuple[str, ...], int]]:
+    """
+    Separate the reads that match two or more alleles equally well. They are not evidence for any of the alleles.
+
+    The number of these reads is also returned for each combination of the alleles.
+    """
+    undetermined_reads = set()
+    counts = Counter()
+    for qname, group in group_scores_by_qname(score_of_each_alleles):
+        best_alleles = extract_best_alleles(group)
+        if len(best_alleles) > 1:
+            undetermined_reads.add(qname)
+            counts[tuple(sorted(best_alleles))] += 1
     determined = [score for score in score_of_each_alleles if score["QNAME"] not in undetermined_reads]
-    return determined, undetermined_reads
+    return determined, dict(counts.most_common())

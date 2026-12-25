@@ -10,6 +10,8 @@ from DAJIN2.utils import allele_handler, fastx_handler, fileio
 
 logger = logging.getLogger(__name__)
 
+MAX_PERCENT_OF_UNDETERMINED_READS = 10
+
 
 ###########################################################
 # main
@@ -214,9 +216,11 @@ def execute_sample(arguments: dict):
 
     logger.info(f"Classify {arguments['sample']}...")
 
-    classif_sample, num_undetermined = classification.classify_alleles(
+    classif_sample, counts_undetermined = classification.classify_alleles(
         ARGS.tempdir, ARGS.fasta_alleles, ARGS.sample_name, ARGS.no_filter
     )
+
+    num_undetermined = sum(counts_undetermined.values())
 
     if not classif_sample:
         raise ValueError(
@@ -228,11 +232,17 @@ def execute_sample(arguments: dict):
     undetermined = {
         "READNUM": num_undetermined,
         "PERCENT": round(num_undetermined / (num_undetermined + len(classif_sample)) * 100, 3),
+        "ALLELES": counts_undetermined,
     }
     if num_undetermined:
         logger.info(
             f"{num_undetermined} reads ({undetermined['PERCENT']}%) of {arguments['sample']} match two or more alleles "
             "equally well and are excluded from the percentages of alleles."
+        )
+    if undetermined["PERCENT"] > MAX_PERCENT_OF_UNDETERMINED_READS:
+        logger.warning(
+            f"The percentages of similar alleles in {arguments['sample']} can be underestimated, "
+            "because many reads do not distinguish them. See 'Alleles of undetermined reads' in read_summary.xlsx."
         )
     fileio.save_pickle(undetermined, Path(ARGS.tempdir, ARGS.sample_name, "classification", "undetermined.pickle"))
 
