@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from scipy.sparse import csr_matrix, spmatrix, vstack
 from sklearn.cluster import BisectingKMeans
-from sklearn.metrics import pairwise_distances_chunked
+from sklearn.metrics import pairwise_distances_argmin, pairwise_distances_chunked
 
 from DAJIN2.core.clustering.strand_bias_handler import remove_biased_clusters
 from DAJIN2.utils import config, fileio
@@ -15,6 +15,7 @@ config.set_warnings_ignore()
 
 MAX_FAILURES = 3  # The number of cluster numbers examined after the silhouette score decreased
 MIN_IMPROVEMENT_AFTER_FAILURE = 0.01
+MIN_PERCENT_OF_COMMON_READS = 90
 
 
 ###############################################################################
@@ -113,6 +114,38 @@ def optimize_labels(X: spmatrix, coverage_sample: int, coverage_control: int) ->
     return labels_best
 
 
+def extract_common_rows(X: spmatrix, coverage_sample: int) -> np.ndarray:
+    """
+    Return True for the reads whose scores are shared by as many reads as the minimum size of an allele.
+
+    BisectingKMeans tends to divide a few exceptional reads first, which hides minor alleles.
+    All the reads are used when mutations are too diverse to be represented by the common ones.
+    """
+    _, row_indices = group_identical_rows(X)
+    min_reads = max(5, int(coverage_sample * 0.5 // 100))
+    is_common = np.bincount(row_indices)[row_indices] >= min_reads
+    if is_common[:coverage_sample].mean() * 100 < MIN_PERCENT_OF_COMMON_READS:
+        return np.full(len(is_common), True)
+    return is_common
+
+
+def determine_labels(X: spmatrix, coverage_sample: int) -> list[int]:
+    """Determine clusters from the common reads, and assign the others to the cluster of the nearest common read."""
+    X = csr_matrix(X)
+    is_common = extract_common_rows(X, coverage_sample)
+    X_common = X[is_common]
+    num_sample = int(is_common[:coverage_sample].sum())
+    labels_common = np.array(optimize_labels(X_common, num_sample, X_common.shape[0] - num_sample))
+
+    labels = np.empty(coverage_sample, dtype=np.int64)
+    is_common = is_common[:coverage_sample]
+    labels[is_common] = labels_common
+    if not is_common.all():
+        nearest = pairwise_distances_argmin(X[:coverage_sample][~is_common], X_common[:num_sample])
+        labels[~is_common] = labels_common[nearest]
+    return labels.tolist()
+
+
 def get_label_most_common(labels: list[int]) -> int:
     return Counter(labels).most_common()[0][0]
 
@@ -147,9 +180,7 @@ def return_labels(
     X_sample = load_scores(path_score_sample)
     X = vstack([X_sample, X_control[index_subset]], format="csr")
 
-    coverage_sample = X_sample.shape[0]
-    coverage_control = len(index_subset)
-    labels = optimize_labels(X, coverage_sample, coverage_control)
+    labels = determine_labels(X, X_sample.shape[0])
 
     # Re-allocate clusters with strand bias to clusters without strand bias
     labels = remove_biased_clusters(path_sample, X_sample, labels, strand_control)

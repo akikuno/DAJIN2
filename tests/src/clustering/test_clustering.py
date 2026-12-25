@@ -1,0 +1,50 @@
+from __future__ import annotations
+
+import numpy as np
+from scipy.sparse import csr_matrix
+
+from DAJIN2.core.clustering.clustering import determine_labels, extract_common_rows
+
+
+def _create_reads(*patterns: tuple[int, dict[int, float]], num_loci: int = 20) -> np.ndarray:
+    rows = []
+    for num_reads, scores in patterns:
+        row = np.zeros(num_loci)
+        for i, score in scores.items():
+            row[i] = score
+        rows += [row] * num_reads
+    return np.array(rows)
+
+
+MAJOR = dict.fromkeys(range(2, 7), 40.0)
+MINOR = {10: 5.0}
+EXCEPTIONS = [(1, {i: 40.0 for i in range(2, 7) if i != missing}) for missing in range(2, 7)]
+
+
+def test_common_rows_are_shared_by_the_minimum_number_of_reads():
+    X = csr_matrix(_create_reads((100, MAJOR), (5, MINOR), (4, {11: 5.0}), (50, {})))
+    is_common = extract_common_rows(X, coverage_sample=109)
+    assert is_common.tolist() == [True] * 105 + [False] * 4 + [True] * 50
+
+
+def test_all_rows_are_used_when_mutations_are_diverse():
+    diverse = [(1, {i: 5.0}) for i in range(10, 20)]
+    X = csr_matrix(_create_reads((50, MAJOR), *diverse, (50, {})))
+    assert extract_common_rows(X, coverage_sample=60).all()
+
+
+def test_exceptional_reads_do_not_hide_a_minor_allele():
+    sample = _create_reads((100, {}), (90, MAJOR), (10, MINOR), *EXCEPTIONS)
+    control = _create_reads((200, {}))
+    labels = determine_labels(csr_matrix(np.vstack([sample, control])), len(sample))
+
+    assert len(labels) == len(sample)
+    wild_type, major, minor, exceptions = labels[:100], labels[100:190], labels[190:200], labels[200:]
+    assert [len(set(group)) for group in (wild_type, major, minor)] == [1, 1, 1]
+    assert len({wild_type[0], major[0], minor[0]}) == 3
+    assert set(exceptions) == {major[0]}  # Exceptional reads are assigned to the nearest allele
+
+
+def test_reads_without_mutations_are_not_divided():
+    X = csr_matrix(_create_reads((100, {}), (1, {3: 5.0}), (100, {})))
+    assert len(set(determine_labels(X, coverage_sample=101))) == 1
