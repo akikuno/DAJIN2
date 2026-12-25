@@ -59,7 +59,7 @@
   Reads whose sequence around these mutations is infrequent and differs by one or two bases from a much more frequent one are now assigned to the allele of the latter. Reads are not reassigned when they share a mutation too frequent to be an error (5% or more of the reads without it, or more than expected from the control in homopolymers). Reads that have the mutation and up to two other errors (up to 10% of the sequence around the mutations when it is longer) are counted together, and so are the reads without the mutation. The original bases at two or more of the substitutions are not corrected.
 
 - Fix false `control intact` alleles of a few percent that no reads support (e.g. in samples homozygous for the substitutions of a codon).
-  When the reads of a cluster had different sequencing errors at the mutations, the errors were regarded as the original bases. The most common sequence of the reads is now reported when less than half of the reads have the consensus base.
+  When the reads of a cluster had different sequencing errors at the mutations, the errors were regarded as the original bases. When such a cluster would have no mutations, but less than half of its reads have the original base at a mutation, the most common sequence of the reads is now reported. Loci at which the control reads have errors as often are not used.
 
 - Improve the sequences of automatically detected large insertions, which reduces false alleles.
   The inserted sequence was taken from a single read when all the reads had different sequencing errors. It is now estimated by the majority of up to 100 reads.
