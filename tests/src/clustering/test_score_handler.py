@@ -119,6 +119,39 @@ def test_make_score_ignores_matches_at_knockin_loci(tmp_path):
     assert score == [{}, {}, {}, {"@,*TG,@": 40}, {}]
 
 
+def write_midsv(path, reads: list[str]):
+    path.write_text("".join(json.dumps({"MIDSV": read}) + "\n" for read in reads))
+    return path
+
+
+def test_reads_that_do_not_reach_the_locus_do_not_hide_mutations(tmp_path):
+    reads = ["=A,=C,=G"] * 80 + ["=A,*CG,=G"] * 20
+    path_control = write_midsv(tmp_path / "control.jsonl", ["=A,=C,=G"] * 100)
+    mutation_loci = [set(), {"*"}, set()]
+    for num_unread in (0, 900):
+        path_sample = write_midsv(tmp_path / f"{num_unread}.jsonl", reads + ["=N,=N,=G"] * num_unread)
+        score = score_handler.make_score(path_sample, path_control, mutation_loci, set(), {})
+        assert score == [{}, {"@,*CG,@": 20}, {}]
+
+
+def test_a_few_reads_do_not_make_a_mutation_reliable_at_knockin_loci(tmp_path):
+    path_sample = write_midsv(tmp_path / "sample.jsonl", ["=A,=C,=G"] * 6 + ["=A,*CG,=G"] * 4 + ["=N,=N,=G"] * 90)
+    path_control = write_midsv(tmp_path / "control.jsonl", ["=A,-C,=G"] * 100)
+    assert score_handler.make_score(path_sample, path_control, [set(), {"*"}, set()], {1}, {}) == [{}, {}, {}]
+
+
+def test_discarded_mutations_do_not_divide_reads_as_neighbors(tmp_path):
+    """A 10% mutation at knock-in loci is discarded, so that reads with it are scored as those without it."""
+    reads = ["=T,=A,=C,=G"] * 60 + ["=T,*AG,=C,=G"] * 30 + ["=T,*AG,-C,=G"] * 10
+    path_sample = write_midsv(tmp_path / "sample.jsonl", reads)
+    path_control = write_midsv(tmp_path / "control.jsonl", ["=T,-A,-C,=G"] * 100)
+    mutation_loci = [set(), {"*", "+", "-"}, {"*", "+", "-"}, set()]
+    score = score_handler.make_score(path_sample, path_control, mutation_loci, {1, 2}, {})
+    assert score == [{}, {"@,*AG,@": 40}, {}, {}]
+    annotated = list(score_handler.annotate_score(path_sample, score, mutation_loci))
+    assert annotated == [[0, 0, 0, 0]] * 60 + [[0, 40, 0, 0]] * 40
+
+
 ###############################################################################
 # Handling insertions
 ###############################################################################

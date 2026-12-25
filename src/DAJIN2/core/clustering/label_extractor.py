@@ -18,15 +18,19 @@ MIN_LENGTH_OF_HOMOPOLYMER = 3
 
 def extract_loci_different_from_control(path_count_control: Path) -> set[int]:
     """
-    Extract loci around which most of the control reads differ from the allele, such as junctions of deletions.
+    Extract loci at which sequencing errors cannot be estimated from the control.
 
-    Alignments around these loci are not comparable between the sample and the control.
+    When most of the control reads have insertions or deletions, such as at junctions of large mutations,
+    alignments around the loci are not comparable between the sample and the control either.
+    Substitutions do not affect the alignments of the surrounding bases.
     """
     counts: dict[str, list[int]] = fileio.load_pickle(path_count_control)
     loci = set()
-    for i, (match, *mutations) in enumerate(zip(counts["="], counts["+"], counts["-"], counts["*"])):
-        if sum(mutations) > match:
+    for i, (match, *indels, substitution) in enumerate(zip(counts["="], counts["+"], counts["-"], counts["*"])):
+        if sum(indels) > match + substitution:
             loci.update(range(i - NUM_BASES_AROUND_JUNCTION, i + NUM_BASES_AROUND_JUNCTION + 1))
+        elif sum(indels) + substitution > match:
+            loci.add(i)
     return loci
 
 

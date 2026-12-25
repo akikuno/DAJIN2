@@ -6,9 +6,10 @@ from itertools import groupby, islice
 
 from scipy.stats import hypergeom
 
-from DAJIN2.core.clustering.kmer_generator import generate_mutation_kmers
+from DAJIN2.core.clustering.kmer_generator import UNREAD_KMER, generate_mutation_kmers
 
 MIN_PERCENT_WITHOUT_CONTROL = 20
+MIN_READS_WITHOUT_CONTROL = 5
 
 
 def call_count(midsv_tags: Iterator[list[str]], num_reads: int = 1000) -> list[dict[str, int]]:
@@ -25,9 +26,15 @@ def call_count(midsv_tags: Iterator[list[str]], num_reads: int = 1000) -> list[d
     return [dict(count) for count in counts]
 
 
+def call_coverage(count: dict[str, int]) -> int:
+    """Return the number of reads that reach the locus. The others do not tell whether they have the mutation."""
+    return sum(count.values()) - count.get(UNREAD_KMER, 0)
+
+
 def call_percent(counts: list[dict[str, int]]) -> list[dict[str, float]]:
-    coverage = sum(counts[0].values())
-    return [{k: round(v / coverage * 100, 3) for k, v in count.items()} for count in counts]
+    return [
+        {k: round(v / call_coverage(count) * 100, 3) for k, v in count.items() if k != UNREAD_KMER} for count in counts
+    ]
 
 
 def subtract_percentage(
@@ -65,8 +72,6 @@ def extract_reliable_mutations(
 
     Mutations must be more frequent than in the control beyond chance (one-sided Fisher's exact test).
     """
-    coverage_sample = sum(counts_sample[0].values())
-    coverage_control = sum(counts_control[0].values())
     threshold = alpha / max(1, sum(1 for mutations in mutation_loci if mutations))
 
     def count_mutations(counts: dict[str, int]) -> Counter:
@@ -81,12 +86,14 @@ def extract_reliable_mutations(
             reliable_mutations.append(set())
             continue
         num_control = count_mutations(counts_control[i])
+        coverage_sample = call_coverage(counts_sample[i])
+        coverage_control = call_coverage(counts_control[i])
         reliable = set()
         for mutation, count in count_mutations(counts_sample[i]).items():
-            if mutation.startswith(("=", "@")):
+            if mutation.startswith(("=", "@", "N")):
                 continue
             if i in loci_without_control:
-                is_reliable = is_reliable_without_control(
+                is_reliable = count >= MIN_READS_WITHOUT_CONTROL and is_reliable_without_control(
                     mutation, count / coverage_sample * 100, i in homopolymer_loci
                 )
             else:
@@ -106,6 +113,25 @@ def select_reliable_mutations(
         {kmer: percent for kmer, percent in percent_by_kmer.items() if kmer.split(",")[1] in mutations}
         for percent_by_kmer, mutations in zip(percents, reliable_mutations)
     ]
+
+
+def mask_unreliable_neighbors(kmer: str, i: int, mutation_scores: list[dict[str, float]]) -> str:
+    """Replace the adjacent mutations that are not used as mutations at their own loci, such as sequencing errors."""
+    tags = kmer.split(",")
+    for j, tag in ((i - 1, tags[0]), (i + 1, tags[2])):
+        if tag != "@" and all(key.split(",")[1] != tag for key in mutation_scores[j]):
+            tags[j - i + 1] = "@"
+    return ",".join(tags)
+
+
+def merge_kmers_with_unreliable_neighbors(mutation_scores: list[dict[str, float]]) -> list[dict[str, float]]:
+    merged_scores = []
+    for i, scores in enumerate(mutation_scores):
+        merged = Counter()
+        for kmer, score in scores.items():
+            merged[mask_unreliable_neighbors(kmer, i, mutation_scores)] += score
+        merged_scores.append(dict(merged))
+    return merged_scores
 
 
 def discard_common_error(percent_subtraction: list[dict[str, float]], threshold: float = 0.5) -> list[dict]:
@@ -228,6 +254,7 @@ def make_score(
     percent_subtraction = subtract_percentage(percent_sample, percent_control, knockin_loci)
     percent_discarded = discard_common_error(percent_subtraction, 0.5)
     percent_discarded = discard_substitution_errors(percent_discarded, substitution_errors, knockin_loci)
+    percent_discarded = merge_kmers_with_unreliable_neighbors(percent_discarded)
     percent_discarded = update_insertion_score(percent_discarded, mutation_loci)
     mutation_score = discard_matches_and_ns(percent_discarded)
     return mutation_score
@@ -247,6 +274,9 @@ def annotate_score(path_sample, mutation_score, mutation_loci, is_control=False)
             # Mutation sites are not considered in controls because they should be sample-specific.
             if is_control and cs_kmer.split(",")[1][0] in mutation_loci[i]:
                 continue
+            if cs_kmer in ("@,@,@", UNREAD_KMER):
+                continue
+            cs_kmer = mask_unreliable_neighbors(cs_kmer, i, mutation_score)
             if cs_kmer in mut_score:
                 score[i] = mut_score[cs_kmer]
         yield score

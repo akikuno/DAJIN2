@@ -9,9 +9,10 @@ def test_extract_loci_different_from_control(tmp_path):
     """Most of the control reads have an insertion at the junction of a deletion allele."""
     counts = {"=": [100] * 50, "+": [0] * 50, "-": [5] * 50, "*": [0] * 50}
     counts["="][30], counts["+"][30] = 30, 70
+    counts["="][5], counts["*"][5] = 1, 99  # A designed substitution does not affect the surrounding loci
     path = tmp_path / "count.pickle"
     path.write_bytes(pickle.dumps(counts))
-    assert extract_loci_different_from_control(path) == set(range(20, 41))
+    assert extract_loci_different_from_control(path) == {5, *range(20, 41)}
 
 
 def test_extract_homopolymer_loci():
