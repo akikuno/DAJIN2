@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from itertools import groupby
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -146,35 +147,6 @@ def _build_inversion_record(
         allele_record_id,
         reference_sequence[0],
         "<INV>",
-        info_fields,
-    )
-
-
-def _build_unknown_run_record(
-    chromosome_name: str,
-    start_position: int,
-    run_length: int,
-    allele_record_id: str,
-) -> dict[str, object] | None:
-    """Represent a run of '=N' MIDSV tags as a symbolic deletion-like record."""
-    if start_position is None:
-        return None
-
-    reference_sequence = "N" * run_length
-    info_fields: dict[str, str | int] = {
-        "SVTYPE": "DEL",
-        "TYPE": "DEL",
-        "SVLEN": -run_length,
-        "SEQ": reference_sequence,
-        "QNAME": allele_record_id,
-        "END": start_position + run_length - 1,
-    }
-    return _build_vcf_record(
-        chromosome_name,
-        start_position,
-        allele_record_id,
-        reference_sequence[0],
-        "<DEL>",
         info_fields,
     )
 
@@ -422,8 +394,6 @@ def _midsv_to_vcf_records(
     """
     records = _collect_inversion_records(midsv_tags, chrom, start_offset, allele_id)
     is_inverted = [_is_inversion_token(tag) for tag in midsv_tags]
-    # An anchor of an insertion replaces the insertion after it is written, so the original tags are recorded here
-    is_substitution = [tag.startswith("*") for tag in midsv_tags]
     # Mutations inside an inversion are reported at their positions on the control
     midsv_tags = [tag.upper() for tag in midsv_tags]
     reference_bases = [_reference_base(tag) for tag in midsv_tags if not tag.endswith("|")]
@@ -432,45 +402,24 @@ def _midsv_to_vcf_records(
             control_base if base == "N" else base
             for base, control_base in zip(reference_bases, control_sequence.upper())
         ]
+    # The aligner describes an unknown base of the allele as a substitution to N
+    midsv_tags = [re.sub(r"\*[ACGTN]N$", "=N", tag) for tag in midsv_tags]
+    # An anchor of an insertion replaces the insertion after it is written, so the original tags are recorded here
+    is_substitution = [tag.startswith("*") for tag in midsv_tags]
     local_position = start_offset + 1
     left_anchor_base: str | None = None
-    unknown_run_start_position: int | None = None
-    unknown_run_length = 0
-
-    def flush_unknown_run_record() -> None:
-        """Emit the buffered unknown-base run, if present."""
-        nonlocal unknown_run_start_position, unknown_run_length
-        unknown_run_record = _build_unknown_run_record(
-            chrom,
-            unknown_run_start_position,
-            unknown_run_length,
-            allele_id,
-        )
-        # Unknown bases at either end were simply not sequenced, which is not evidence of a deletion.
-        is_unsequenced_end = unknown_run_start_position == start_offset + 1 or local_position > start_offset + len(
-            midsv_tags
-        )
-        if unknown_run_record is not None and not is_unsequenced_end:
-            records.append(unknown_run_record)
-        unknown_run_start_position = None
-        unknown_run_length = 0
-
     # Walk through MIDSV tokens from left to right while tracking the current
     # local reference position and any event that spans multiple tokens.
     token_index = 0
     while token_index < len(midsv_tags):
         current_token = midsv_tags[token_index]
 
-        # Unknown-base runs are also merged into one symbolic event.
+        # Unknown bases were simply not sequenced, which is not evidence of a mutation.
         if _is_unknown_token(current_token):
-            if unknown_run_start_position is None:
-                unknown_run_start_position = local_position
-            unknown_run_length += 1
             left_anchor_base = reference_bases[token_index]
             local_position += 1
             token_index += 1
             continue
-        flush_unknown_run_record()
 
         # A run of substitutions that was not merged at its first base is not examined again.
         # Substitutions after a large insertion are examined because the previous examination stopped at the insertion.
@@ -600,9 +549,6 @@ def _midsv_to_vcf_records(
         left_anchor_base = _reference_base(current_token)
         local_position += 1
         token_index += 1
-
-    # Flush buffered multi-token events that reach the end of the sequence.
-    flush_unknown_run_record()
 
     _anchor_symbolic_records(records, reference_bases, start_offset)
     return records
