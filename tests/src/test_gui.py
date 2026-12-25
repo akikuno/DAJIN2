@@ -46,9 +46,9 @@ def test_validate_project_name_rejects_names_instead_of_changing_them(name):
 def test_uploaded_files_with_the_same_saved_name_are_rejected(tmp_path):
     files = [FileStorage(io.BytesIO(name.encode()), filename=name) for name in ("lane 1.fa", "lane_2.fa", "lane_1.fa")]
     with pytest.raises(ValueError, match="same file name"):
-        gui.save_uploaded_files_to_directory(files, tmp_path)
-    assert list(tmp_path.iterdir()) == []
+        gui.validate_uploaded_file_names(files)
 
+    gui.validate_uploaded_file_names(files[:2])
     assert len(gui.save_uploaded_files_to_directory(files[:2], tmp_path)) == 2
     assert (tmp_path / "lane_1.fa").read_text() == "lane 1.fa"
 

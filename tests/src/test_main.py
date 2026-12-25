@@ -107,24 +107,36 @@ def test_batch_mode_deletes_nothing_when_output_directories_overlap(tmp_path, mo
     assert all((path / "data.txt").exists() for path in paths)
 
 
-@pytest.mark.parametrize("missing", ["sample", "allele", "bed"])
+@pytest.mark.parametrize("invalid", ["sample", "allele", "bed", "bed_columns", "bed_strand", "same_directory"])
 @pytest.mark.parametrize("mode", ["single", "batch"])
-def test_previous_results_are_kept_when_inputs_are_invalid(tmp_path, monkeypatch, mode, missing):
+def test_previous_results_are_kept_when_inputs_are_invalid(tmp_path, monkeypatch, mode, invalid):
     monkeypatch.chdir(tmp_path)
     paths = _make_directories(tmp_path)
     (tmp_path / "reads").mkdir()
     (tmp_path / "reads" / "reads.fa").write_text(">read\nACGT\n")
     (tmp_path / "allele.fa").write_text(">control\nACGT\n")
-    (tmp_path / "region.bed").write_text("chr1\t0\t4\tmm39\t0\t+\n")
-    inputs = {"sample": "reads", "allele": "allele.fa", "bed": "region.bed"} | {missing: f"missing.{missing}"}
+    (tmp_path / "copy").mkdir()
+    (tmp_path / "copy" / "reads").symlink_to(tmp_path / "reads")
+    (tmp_path / "control").mkdir()
+    (tmp_path / "control" / "reads.fa").write_text(">read\nACGT\n")
+    (tmp_path / "region.bed").write_text("chr1\t0\t4\tmm39\t1000\t+\n")
+    (tmp_path / "bed_columns.bed").write_text("chr1\t0\t4\n")
+    (tmp_path / "bed_strand.bed").write_text("chr1\t0\t4\tmm39\t1000\t?\n")
+    inputs = {"sample": "reads", "allele": "allele.fa", "bed": "region.bed", "control": "control"}
+    if invalid.startswith("bed_"):
+        inputs["bed"] = f"{invalid}.bed"
+    elif invalid == "same_directory":
+        inputs["control"] = "copy/reads"
+    else:
+        inputs[invalid] = f"missing.{invalid}"
 
-    with pytest.raises((FileNotFoundError, ValueError)):
+    with pytest.raises((FileNotFoundError, ValueError, main.bed_handler.BEDError)):
         if mode == "single":
-            arguments = {"control": "reads", "name": "other", "debug": False, "genome": "", "threads": 1}
+            arguments = {"control": inputs["control"], "name": "other", "debug": False, "genome": "", "threads": 1}
             arguments |= {"sample": inputs["sample"], "allele": inputs["allele"], "genome_coordinate": inputs["bed"]}
             main.execute_single_mode(arguments)
         else:
-            row = f"{inputs['sample']},reads,{inputs['allele']},other,{inputs['bed']}"
+            row = f"{inputs['sample']},{inputs['control']},{inputs['allele']},other,{inputs['bed']}"
             (tmp_path / "batch.csv").write_text(f"sample,control,allele,name,bed\n{row}\n")
             main.execute_batch_mode({"file": "batch.csv", "threads": 1, "debug": False, "no_filter": False})
 

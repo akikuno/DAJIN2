@@ -13,7 +13,7 @@ import mappy
 import pysam
 
 from DAJIN2.utils import config
-from DAJIN2.utils.bed_handler import BEDError
+from DAJIN2.utils.bed_handler import BEDError, bed_to_genome_coordinates
 from DAJIN2.utils.fastx_handler import extract_filename
 from DAJIN2.utils.fileio import read_fasta
 
@@ -153,14 +153,25 @@ def validate_directory_names_are_unique(paths: Iterable[str]) -> None:
     so reads and results are mixed between directories such as "run1/barcode01" and "run2/barcode01".
     """
     directories = {}
-    for path in sorted(paths):
-        name = extract_filename(path).casefold()
-        path_previous = directories.setdefault(name, path)
-        if Path(path_previous).resolve() != Path(path).resolve():
+    for path in sorted(set(paths)):
+        name = unicodedata.normalize("NFC", extract_filename(path)).casefold()
+        if name in directories:
             raise ValueError(
-                f"'{path_previous}' and '{path}' are regarded as the same sample because the directory names "
+                f"'{directories[name]}' and '{path}' are regarded as the same sample because the directory names "
                 "before the first dot are the same. Please rename one of the directories, "
                 "or use different names (-n/--name or the 'name' column) for them."
+            )
+        directories[name] = path
+
+
+def validate_samples_are_analyzed_once(records: list[dict[str, str]]) -> None:
+    """Raise ValueError if a sample is listed with different conditions, because the results are saved in the same place."""
+    conditions = {}
+    for record in records:
+        if conditions.setdefault(record["sample"], record) != record:
+            raise ValueError(
+                f"The sample '{record['sample']}' is listed more than once with different conditions "
+                f"for the same name: {record['name']}. Please use a unique name for each condition."
             )
 
 
@@ -297,7 +308,7 @@ def validate_bed_file(bed_path: str) -> None:
         if not any(file_suffixes.endswith(ext) for ext in valid_extensions):
             raise ValueError(f"BED file must have .bed or .bed.gz extension, got: {bed_path}")
 
-        return None
+        bed_to_genome_coordinates(bed_path)
 
     except BEDError as e:
         raise ValueError(f"Invalid BED file format: {e}")

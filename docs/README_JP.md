@@ -387,7 +387,7 @@ DAJIN2 gui
 > [!NOTE]
 > ブラウザが自動的に起動しない場合は、お使いのブラウザで`http://localhost:{PORT}/`に手動でアクセスしてください。
 >
-> GUIは、`DAJIN2 gui`を実行しているコンピュータからのみ開けます。リモートのコンピュータで使う場合は、SSHでポートを転送し（例：`ssh -L {PORT}:localhost:{PORT} user@remote`）、同じURLを開いてください。
+> GUIは、`DAJIN2 gui`を実行しているコンピュータからのみ開けます。リモートのコンピュータで使う場合は、SSHでポートを転送し（例：`ssh -L {PORT}:localhost:{PORT} user@remote`）、同じURLを開いてください。GUIには認証がないため、同じコンピュータの他のユーザーも開くことができます。
 
 
 ### GUIによる単一サンプル解析

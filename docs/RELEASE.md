@@ -22,13 +22,13 @@
 ## 🐛 Bug Fixes
 
 - Reject output names that are not inside `DAJIN_Results`. Because an existing directory of the same name is deleted before the analysis, a name such as `../data` or an absolute path in `--name` or in the `name` column of a batch file deleted that directory, and `.` deleted all the previous results. Names starting with `.` are no longer accepted. All the names in a batch file are checked before anything is deleted.
-- Stop with an error when different names in a batch file lead to the same directory (`Run` and `Run/`, or `Study` and `study`), or to a directory inside another one (`group` and `group/sample`). Previously, the later analysis could delete the results of the earlier one.
-- Keep the previous results when the input files are invalid. Previously, they were deleted before the input files were checked.
-- Stop with an error when different sample or control directories in an analysis have the same directory name, such as `run1/barcode01` and `run2/barcode01`. Previously, they were treated as one sample, and **the result of one directory could be reported as that of the other without any warning**. Please check your previous batch files that contain such directories under the same `name`.
-- Read numeric names in batch files, such as `001`, as they are.
-- `DAJIN2 gui` now accepts connections only from the computer where it is running. Previously, other computers on the same network could open the GUI and run analyses without authentication. To use the GUI on a remote computer, forward the port with SSH.
+- Stop with an error when different names in a batch file lead to the same directory (`Run` and `Run/`, or `Study` and `study`, which are the same directory on Windows and macOS and are rejected on all operating systems), or to a directory inside another one (`group` and `group/sample`). Previously, the later analysis could delete the results of the earlier one.
+- Keep the previous results when the input files, including the contents of BED files, are invalid. Previously, they were deleted before the input files were checked.
+- Stop with an error when different sample or control directories in an analysis have the same directory name, such as `run1/barcode01` and `run2/barcode01`. Previously, they were treated as one sample, and **the result of one directory could be reported as that of the other without any warning**. Names are compared without the part after the first dot, so `S1.A` and `S1.B` are also the same name. A sample listed more than once with different conditions, such as different controls, under the same `name` is also rejected.
+- Read numbers in batch files as text, so that names such as `001` in CSV files keep the leading zeros.
+- `DAJIN2 gui` now accepts connections only from the computer where it is running. Previously, other computers on the same network could open the GUI and run analyses without authentication. To use the GUI on a remote computer, forward the port with SSH. Note that other users of the same computer can still open the GUI.
 - `DAJIN2 gui` now rejects requests that browsers mark as sent by other websites.
-- `DAJIN2 gui` no longer changes project names. Previously, `Study_` was changed to `Study` without notice, and the existing results of `Study` were replaced. Uploaded files that would be saved with the same file name are also rejected.
+- `DAJIN2 gui` no longer changes project names, except for removing spaces at both ends. Previously, `Study_` was changed to `Study` without notice, and the existing results of `Study` were replaced. Uploaded files that would be saved with the same file name are also rejected.
 - `launch_report_windows.bat` and `launch_report_mac.command` now accept connections only from the same computer. Previously, other computers on the same network could read the result files while the report was open. Launchers in existing result directories are not updated, so please replace them with the new ones.
 
 ---

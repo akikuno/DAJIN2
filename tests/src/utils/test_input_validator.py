@@ -118,11 +118,8 @@ def noop_validate_exists(monkeypatch):
     ],
 )
 def test_validate_bed_file_valid_extensions(tmp_path, monkeypatch, noop_validate_exists, fname):
-    # The function only checks extension and calls validate_file_existence;
-    # it does not read file content. Path existence is simulated by the no-op.
     bed_path = tmp_path / fname
-    # Even though validate_file_existence is a no-op, create the file to be realistic
-    bed_path.write_text("# dummy\n", encoding="utf-8")
+    bed_path.write_text("chr1\t0\t4\tmm39\t1000\t+\n", encoding="utf-8")
 
     assert input_validator.validate_bed_file(str(bed_path)) is None
 
@@ -184,7 +181,7 @@ def test_validate_bed_file_wraps_other_exceptions(monkeypatch, tmp_path, exc_typ
 def test_validate_bed_file_accepts_double_suffix_recognition(tmp_path, monkeypatch, noop_validate_exists):
     # Ensure logic uses all suffixes (e.g., ".bed.gz") rather than only .suffix
     bed_path = tmp_path / "double.suffix.name.bed.gz"
-    bed_path.write_text("# dummy\n", encoding="utf-8")
+    bed_path.write_text("chr1\t0\t4\tmm39\t1000\t+\n", encoding="utf-8")
     assert input_validator.validate_bed_file(str(bed_path)) is None
 
 
@@ -271,6 +268,7 @@ def test_separate_names_are_accepted():
         ["samples/S1.A", "samples/S1.B"],
         ["samples/a b", "samples/a-b"],
         ["samples/WT", "controls/wt"],
+        ["samples/\u304c", "controls/\u304b\u3099"],
     ],
 )
 def test_directories_with_the_same_name_are_rejected(paths):
@@ -279,5 +277,13 @@ def test_directories_with_the_same_name_are_rejected(paths):
 
 
 def test_directories_with_different_names_are_accepted():
-    paths = ["run1/barcode01", "run1/barcode01/", "./run1/barcode01", "run1/barcode02", "control"]
+    paths = ["run1/barcode01", "run1/barcode01", "run1/barcode02", "control"]
     input_validator.validate_directory_names_are_unique(paths)
+
+
+def test_sample_with_different_conditions_is_rejected():
+    record = {"sample": "s", "control": "c", "allele": "a", "name": "n", "genome": None}
+    input_validator.validate_samples_are_analyzed_once([record, record, record | {"sample": "s2"}])
+    for difference in ({"control": "c2"}, {"genome": "mm39"}):
+        with pytest.raises(ValueError, match="listed more than once"):
+            input_validator.validate_samples_are_analyzed_once([record, record | difference])

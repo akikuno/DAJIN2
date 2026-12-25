@@ -167,8 +167,8 @@ def collect_valid_uploaded_files(files, expected_types: set[str], field_name: st
     return valid_files
 
 
-def save_uploaded_files_to_directory(files, output_dir: Path) -> list[str]:
-    """Save uploaded files as flat files to match DAJIN2 directory expectations."""
+def validate_uploaded_file_names(files) -> None:
+    """Raise ValueError if different files are saved with the same file name."""
     original_names = {}
     for file in files:
         safe_filename = secure_filename(file.filename)
@@ -179,6 +179,9 @@ def save_uploaded_files_to_directory(files, output_dir: Path) -> list[str]:
             )
         original_names[safe_filename.lower()] = file.filename
 
+
+def save_uploaded_files_to_directory(files, output_dir: Path) -> list[str]:
+    """Save uploaded files as flat files to match DAJIN2 directory expectations."""
     saved_paths = []
     for file in files:
         output_path = output_dir / secure_filename(file.filename)
@@ -434,6 +437,9 @@ def submit():
 
         if len(allele_files) != 1:
             return jsonify({"error": "Please select exactly one allele FASTA file (.fa or .fasta)"}), 400
+
+        validate_uploaded_file_names(sample_files)
+        validate_uploaded_file_names(control_files)
 
         # Setup directories.
         # Keep GUI uploads outside DAJIN2 runtime tempdir to avoid cleanup collisions.

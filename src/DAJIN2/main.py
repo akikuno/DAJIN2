@@ -19,7 +19,7 @@ from pathlib import Path
 
 from DAJIN2 import gui
 from DAJIN2.core import core
-from DAJIN2.utils import config, fileio, input_validator, multiprocess, report_generator
+from DAJIN2.utils import bed_handler, config, fileio, input_validator, multiprocess, report_generator
 
 try:
     DAJIN_VERSION = importlib.metadata.version("DAJIN2")
@@ -63,6 +63,8 @@ def execute_single_mode(arguments: dict[str]):
 
     # Validate input files
     input_validator.validate_files(arguments["sample"], arguments["control"], arguments["allele"])
+    if Path(arguments["sample"]).resolve() == Path(arguments["control"]).resolve():
+        raise ValueError(f"The sample and control must be different directories: {arguments['sample']}")
     input_validator.validate_directory_names_are_unique([arguments["sample"], arguments["control"]])
 
     # Validate genome coordinates (BED file takes precedence over genome ID)
@@ -181,6 +183,9 @@ def execute_batch_mode(arguments: dict[str]):
         if empty_columns:
             raise ValueError(f"{path_batchfile} contains empty values in {empty_columns}: {record}")
         input_validator.validate_name(record["name"])
+        # Regard different notations of a path, such as "sample" and "./sample/", as the same directory
+        for column in ("sample", "control"):
+            record[column] = os.path.normpath(record[column])
     input_validator.validate_names_do_not_overlap({record["name"] for record in records})
 
     # Validate contents and fetch genome urls
@@ -195,7 +200,8 @@ def execute_batch_mode(arguments: dict[str]):
                 f"Duplicate allele found for the same name: {name}. Please use unique name for each allele."
             )
 
-        input_validator.validate_directory_names_are_unique({g[key] for g in groups for key in ("sample", "control")})
+        input_validator.validate_directory_names_are_unique(g[key] for g in groups for key in ("sample", "control"))
+        input_validator.validate_samples_are_analyzed_once(groups)
 
         for args in groups:
             # Validate contents in the batch file
@@ -205,6 +211,7 @@ def execute_batch_mode(arguments: dict[str]):
             path_bed = args.get("genome_coordinate") or args.get("bed")
             if path_bed:
                 input_validator.validate_file_existence(path_bed)
+                bed_handler.bed_to_genome_coordinates(path_bed)
 
             # Validate genome and fetch urls
             if args.get("genome") and not server_urls:

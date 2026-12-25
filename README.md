@@ -379,7 +379,7 @@ When executed, your default web browser will open and display the following GUI 
 > [!NOTE]
 > If the browser does not launch automatically, please open your browser manually and navigate to `http://localhost:{PORT}/`.
 >
-> The GUI can be opened only on the computer where `DAJIN2 gui` is running. To use it on a remote computer, forward the port with SSH (e.g., `ssh -L {PORT}:localhost:{PORT} user@remote`), and open the same URL.
+> The GUI can be opened only on the computer where `DAJIN2 gui` is running. To use it on a remote computer, forward the port with SSH (e.g., `ssh -L {PORT}:localhost:{PORT} user@remote`), and open the same URL. Because the GUI has no authentication, other users of the same computer can also open it.
 
 ### Single Sample Analysis via GUI
 
