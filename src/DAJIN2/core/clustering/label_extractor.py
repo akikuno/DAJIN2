@@ -9,6 +9,10 @@ from DAJIN2.core.clustering.clustering import return_labels
 from DAJIN2.core.clustering.label_updator import relabel_with_consective_order
 from DAJIN2.core.clustering.score_handler import annotate_score, make_score
 from DAJIN2.core.clustering.strand_bias_handler import count_strand_distribution
+from DAJIN2.core.clustering.substituted_loci_handler import (
+    extract_errors_at_substitutions,
+    restore_substitutions,
+)
 from DAJIN2.utils import fileio
 from DAJIN2.utils.allele_handler import to_allele_key
 
@@ -60,11 +64,6 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
         if not path_control.exists():
             path_control = Path(TEMPDIR, CONTROL_NAME, "midsv", allele_key, f"{CONTROL_NAME}_midsv.jsonl")
 
-        # Write the group to a temporary JSONL file
-        unique_id = str(uuid.uuid4())
-        path_sample = Path(TEMPDIR, SAMPLE_NAME, "clustering", f"tmp_{allele_key}_{unique_id}.jsonl")
-        fileio.write_jsonl(data=group, file_path=path_sample)
-
         # Load mutation_loci and knockin_loci
         path_mutation_loci = Path(TEMPDIR, SAMPLE_NAME, "mutation_loci", allele_key, "mutation_loci.pickle")
         path_substitution_errors = path_mutation_loci.with_name("substitution_errors.pickle")
@@ -75,7 +74,8 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
         knockin_loci: set[int] = fileio.load_pickle(path_knockin_loci) if path_knockin_loci.exists() else set()
 
         # Skip clustering when the number of reads is too small or there is no mutation
-        read_numbers = fileio.count_newlines(path_sample)
+        reads = list(group)
+        read_numbers = len(reads)
         is_no_mutation = all(m == set() for m in mutation_loci)
         if read_numbers < max(5, min_cluster_size) or is_no_mutation:
             labels_result.extend([max_label] * read_numbers)
@@ -89,6 +89,13 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
             allele_key,
             path_control.name.replace("_midsv.jsonl", "_count.pickle"),
         )
+
+        # Write the group to a temporary JSONL file
+        unique_id = str(uuid.uuid4())
+        path_sample = Path(TEMPDIR, SAMPLE_NAME, "clustering", f"tmp_{allele_key}_{unique_id}.jsonl")
+        errors = extract_errors_at_substitutions(reads, mutation_loci, fileio.load_pickle(path_count_control))
+        fileio.write_jsonl(data=restore_substitutions(reads, errors), file_path=path_sample)
+
         path_fasta = Path(TEMPDIR, SAMPLE_NAME, "fasta", f"{allele_key}.fasta")
         sequence = next(iter(fileio.read_fasta(path_fasta)))["sequence"]
 

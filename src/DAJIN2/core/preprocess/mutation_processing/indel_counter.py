@@ -15,23 +15,33 @@ from DAJIN2.utils import fileio, midsv_handler
 MIN_LARGE_MUTATION = 50
 
 
+MUTATION_TYPES = ("=", "+", "-", "*")
+MAX_CACHED_TAG_LENGTH = 10
+
+
+class TagTypes(dict):
+    """
+    Index of `MUTATION_TYPES` for each tag, or the last index + 1 for unknown bases and inversions.
+
+    Most tags are one of a few kinds, so the types are cached. Long insertions are not cached to save memory.
+    """
+
+    def __missing__(self, tag: str) -> int:
+        is_ignored = midsv_handler.is_n_tag(tag) or tag.islower() or not tag.startswith(MUTATION_TYPES)
+        tag_type = len(MUTATION_TYPES) if is_ignored else MUTATION_TYPES.index(tag[0])
+        if len(tag) <= MAX_CACHED_TAG_LENGTH:
+            self[tag] = tag_type
+        return tag_type
+
+
 def count_indels(midsv_sample: Iterator[dict], sequence: str) -> dict[str, list[int]]:
     """Count indels from MIDSV data, excluding unknown-reference and inversion tags."""
-    len_sequence = len(sequence)
-    count = {"=": [0] * len_sequence, "+": [0] * len_sequence, "-": [0] * len_sequence, "*": [0] * len_sequence}
+    tag_types = TagTypes()
+    counts = np.zeros((len(MUTATION_TYPES) + 1, len(sequence)), dtype=np.int64)
     for samp in midsv_sample:
-        for i, cs in enumerate(samp["MIDSV"].split(",")):
-            if midsv_handler.is_n_tag(cs) or cs.islower():
-                continue
-            if cs.startswith("="):
-                count["="][i] += 1
-            elif cs.startswith("+"):
-                count["+"][i] += 1
-            elif cs.startswith("-"):
-                count["-"][i] += 1
-            elif cs.startswith("*"):
-                count["*"][i] += 1
-    return count
+        types = [tag_types[tag] for tag in samp["MIDSV"].split(",")]
+        counts[types, np.arange(len(types))] += 1
+    return dict(zip(MUTATION_TYPES, counts.tolist()))
 
 
 def mask_large_mutations(midsv: str) -> str:

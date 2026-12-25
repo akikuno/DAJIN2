@@ -6,12 +6,8 @@ import cstag
 
 
 def is_n_tag(tag: str) -> bool:
-    """Return True when a MIDSV token represents an unknown =N reference base."""
-    if tag in {"=N", "=n"}:
-        return True
-    if tag.startswith("+"):
-        return tag.split("|")[-1] in {"=N", "=n"}
-    return False
+    """Return True when a MIDSV token represents an unknown =N reference base, including one after an insertion."""
+    return tag.endswith(("=N", "=n"))
 
 
 def is_inversion_tag(tag: str) -> bool:
