@@ -312,7 +312,7 @@ def execute_sample(arguments: dict):
     reliability = report.reliability_evaluator.evaluate_reliability(
         RESULT_SAMPLE,
         cons_sequences,
-        ARGS.fasta_alleles["control"],
+        ARGS.fasta_alleles,
         (
             read["MIDSV"]
             for read in fileio.read_jsonl(

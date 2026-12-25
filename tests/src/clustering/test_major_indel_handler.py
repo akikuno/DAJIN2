@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 
 from DAJIN2.core.clustering.major_indel_handler import (
     correct_errors_around_major_mutations,
@@ -29,8 +30,10 @@ def _reads(*patterns: tuple[int, dict[int, str]]) -> list[dict]:
     ]
 
 
-def correct_errors(reads: list[dict]) -> list[dict]:
-    return correct_errors_around_major_mutations(reads, extract_regions(reads, COUNT_CONTROL), CONTROL, LOSS_RATES)
+def correct_errors(reads: list[dict], loci_reverted: Iterable[set[int]] | None = None) -> list[dict]:
+    regions = extract_regions(reads, COUNT_CONTROL)
+    loci_reverted = loci_reverted or [set() for _ in reads]
+    return correct_errors_around_major_mutations(reads, regions, CONTROL, LOSS_RATES, loci_reverted)
 
 
 def test_regions_are_limited_to_indels_shared_by_many_reads():
@@ -82,7 +85,7 @@ def test_reads_without_major_indels_are_returned_as_they_are():
 
 def test_lengths_of_homopolymers():
     assert find_misread_homopolymer("GATTTC", "GATTTTC") == ("T", 4)
-    assert find_misread_homopolymer("GATTTTC", "GATTTC") == ("T", 3)
+    assert find_misread_homopolymer("GATTTTC", "GATTTC") is None  # Insertions are rare
     assert find_misread_homopolymer("GATTC", "GATC") is None  # TT is not derived from three or more bases
     assert find_misread_homopolymer("GATTC", "GATTTTC") is None
     assert find_misread_homopolymer("GACTTTC", "GATTTTC") is None
@@ -93,6 +96,13 @@ def test_frequent_changes_in_homopolymers_are_kept_when_they_are_rare_in_the_con
     assert find_replacements(counts, "GACA", LOSS_RATES) == {"GATTTCA": "GATTTTCA"}
     loss_rates = {("T", 4): [0.03] * 10}
     assert find_replacements(counts, "GACA", loss_rates) == {}
+
+
+def test_minor_alleles_with_a_longer_homopolymer_are_kept():
+    counts = Counter({"GATTTTCA": 500, "GATTTTTCA": 40})
+    assert find_replacements(counts, "GACA", LOSS_RATES) == {}
+    counts = Counter({"GATTTTCA": 500, "GATTTTTCA": 10})
+    assert find_replacements(counts, "GACA", LOSS_RATES) == {"GATTTTTCA": "GATTTTCA"}
 
 
 def test_replacements_depend_on_the_frequency_and_the_distance():
@@ -140,3 +150,24 @@ def test_errors_at_substitutions_of_a_codon_are_corrected():
     # Frequent alleles with a part of the substitutions are kept
     reads = _reads((180, codon), (20, partial))
     assert correct_errors(reads) == reads
+
+
+def test_reads_that_lack_two_substitutions_are_not_corrected():
+    codon = {18: "*TG", 19: "*CA", 20: "*AC"}
+    lacking = {20: "*AC"}
+    reads = _reads((200, codon), (4, lacking))
+    assert {read["MIDSV"] for read in correct_errors(reads)} == {_tags(codon)}
+    loci_reverted = [set()] * 200 + [{18, 19}] * 4
+    assert correct_errors(reads, loci_reverted) == reads
+    # The other errors in the reads are corrected
+    reads = _reads((200, codon), (4, codon | {14: "*TA"}))
+    assert {read["MIDSV"] for read in correct_errors(reads, [set()] * 200 + [{0, 1}] * 4)} == {_tags(codon)}
+
+
+def test_frequent_sequences_are_counted_as_reads_with_the_mutation():
+    """The minor allele without other errors is frequent, whereas its reads with other errors are not."""
+    major, minor = "GACATCAGCTGA", "GACATGAGCTGA"
+    errors = [minor[:i] + "T" + minor[i + 1 :] for i in (0, 1, 2, 8, 11)]
+    counts = Counter({major: 900, minor: 28} | dict.fromkeys(errors, 6))
+    replacements = find_replacements(counts, "GACA", LOSS_RATES)
+    assert major not in replacements.values()

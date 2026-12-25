@@ -33,16 +33,20 @@ def calc_loss_rates(count_control: dict[str, list[int]], sequence_control: str) 
 
 
 def estimate_loss_rate(loss_rates: dict[tuple[str, int], list[float]], base: str, length: int) -> float:
-    """Return a high but possible rate of the loss of a base in the homopolymer."""
-    candidates = (
-        loss_rates.get((base, length), []),
-        [rate for (_, other), rates in loss_rates.items() if other == length for rate in rates],
-        [rate for (_, other), rates in loss_rates.items() if other >= length for rate in rates],
-    )
-    for rates in candidates:
+    """
+    Return a high but possible rate of the loss of a base in the homopolymer.
+
+    When the control does not have enough homopolymers of the length, shorter ones are also used. The rate can then be
+    underestimated, so that errors are retained as possible alleles instead of true alleles being merged.
+    """
+    rates = loss_rates.get((base, length), [])
+    if len(rates) < MIN_NUM_LOCI:
+        rates = [rate for (_, other), values in loss_rates.items() if other == length for rate in values]
+    for min_length in range(length, 0, -1):
         if len(rates) >= MIN_NUM_LOCI:
             return min(MAX_LOSS_RATE, float(np.percentile(rates, PERCENTILE_OF_LOCI)))
-    return MAX_LOSS_RATE
+        rates = [rate for (_, other), values in loss_rates.items() if other >= min_length for rate in values]
+    return min(MAX_LOSS_RATE, float(np.percentile(rates, PERCENTILE_OF_LOCI))) if len(rates) >= MIN_NUM_LOCI else 0.0
 
 
 def is_explained_by_errors(num_errors: int, num_reads: int, error_rate: float) -> bool:

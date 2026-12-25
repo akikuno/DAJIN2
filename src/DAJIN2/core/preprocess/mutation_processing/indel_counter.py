@@ -4,6 +4,7 @@ Indel counting and normalization utilities shared between preprocess and consens
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from itertools import groupby
 from pathlib import Path
@@ -99,11 +100,23 @@ def calc_error_ratios(
         errors_sample, errors_control = (
             np.asarray(x[mut], dtype=float)[is_covered] for x in (indels_sample, indels_control)
         )
-        loci = np.argsort(errors_sample + errors_control, kind="stable")
-        loci = loci[: len(loci) - len(loci) // 4]
-        ratio = (errors_sample[loci].sum() + pseudo_errors) / (errors_control[loci].sum() + pseudo_errors)
-        ratios[mut] = max(1.0, float(ratio))
+        totals = errors_sample + errors_control
+        sum_sample, sum_control = (sum_except_highest(errors, totals) for errors in (errors_sample, errors_control))
+        ratios[mut] = max(1.0, float((sum_sample + pseudo_errors) / (sum_control + pseudo_errors)))
     return ratios
+
+
+def sum_except_highest(values: np.ndarray, totals: np.ndarray) -> float:
+    """
+    Sum up the values other than those of the quarter of the loci with the highest totals.
+
+    Loci with the same total have the same weight, so that the sum does not depend on the direction of the sequence.
+    """
+    num_used = len(totals) - len(totals) // 4
+    threshold = np.partition(totals, num_used - 1)[num_used - 1]
+    is_lower, is_tied = totals < threshold, totals == threshold
+    weight = (num_used - is_lower.sum()) / is_tied.sum()
+    return math.fsum(values[is_lower]) + math.fsum(values[is_tied]) * weight
 
 
 def minimize_mutation_counts(

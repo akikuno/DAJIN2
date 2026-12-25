@@ -76,7 +76,11 @@ def extract_regions(reads: list[dict], count_control: dict[str, list[int]]) -> l
 
 
 def find_misread_homopolymer(sequence: str, other: str) -> tuple[str, int] | None:
-    """Return (base, length) of the homopolymer of `other` when the only difference is its length by one base."""
+    """
+    Return (base, length) of the homopolymer of `other` when the only difference is that the sequence lost its one base.
+
+    Insertions into homopolymers are not included, because they are much rarer than deletions.
+    """
     runs, runs_other = ([(base, len(list(run))) for base, run in groupby(s)] for s in (sequence, other))
     if [base for base, _ in runs] != [base for base, _ in runs_other]:
         return None
@@ -84,19 +88,29 @@ def find_misread_homopolymer(sequence: str, other: str) -> tuple[str, int] | Non
     if len(differences) != 1:
         return None
     base, length_other, length = differences[0]
-    if abs(length - length_other) != 1 or length_other < MIN_LENGTH_OF_HOMOPOLYMER:
+    if length != length_other - 1 or length_other < MIN_LENGTH_OF_HOMOPOLYMER:
         return None
     return base, length_other
 
 
 def get_length_of_homopolymer(sequence: str, position: int, base: str) -> int:
-    """Return the length of the homopolymer into which the base is inserted, or from which it is deleted."""
+    """Return the length of the homopolymer from which the base is deleted."""
     start = end = position
     while start > 0 and sequence[start - 1] == base:
         start -= 1
     while end < len(sequence) and sequence[end] == base:
         end += 1
     return end - start
+
+
+def extract_mutations(other: str, sequence: str) -> set[tuple[str, str, int, str, int]]:
+    """Return {(other, type, position on `other`, base, length of the homopolymer)} that change `other` to `sequence`."""
+    mutations = set()
+    for tag, position, position_sequence in Levenshtein.editops(other, sequence):
+        base = other[position] if tag == "delete" else sequence[position_sequence]
+        length = get_length_of_homopolymer(other, position, base) if tag == "delete" else 0
+        mutations.add((other, tag, position, base, length))
+    return mutations
 
 
 def retain_supported_mutations(
@@ -106,16 +120,19 @@ def retain_supported_mutations(
     Exclude the sequences with a mutation that is too frequent to be an error.
 
     Reads of a minor allele can have different errors, so that each sequence is infrequent but they share a mutation.
+    The reads are counted regardless of whether their sequences are replaced, because the sequence of the minor allele
+    without other errors can be frequent enough not to be replaced.
     """
     mutations = {}
     num_reads = Counter()
-    for sequence, other in replacements.items():
-        mutations[sequence] = set()
-        for tag, position, position_sequence in Levenshtein.editops(other, sequence):
-            base = other[position] if tag == "delete" else sequence[position_sequence]
-            length = get_length_of_homopolymer(other, position, base) if tag != "replace" else 0
-            mutations[sequence].add((other, tag, position, base, length))
-        num_reads.update(dict.fromkeys(mutations[sequence], counts[sequence]))
+    for other in set(replacements.values()):
+        for sequence, count in counts.items():
+            if sequence == other or Levenshtein.distance(other, sequence, score_cutoff=MAX_DISTANCE) > MAX_DISTANCE:
+                continue
+            mutations_sequence = extract_mutations(other, sequence)
+            num_reads.update(dict.fromkeys(mutations_sequence, count))
+            if replacements.get(sequence) == other:
+                mutations[sequence] = mutations_sequence
 
     supported = set()
     for mutation, count in num_reads.items():
@@ -191,8 +208,13 @@ def correct_errors_around_major_mutations(
     regions: list[tuple[int, int]],
     sequence_reference: str,
     loss_rates: dict[tuple[str, int], list[float]],
+    loci_reverted: list[set[int]],
 ) -> list[dict]:
-    """Correct the MIDSV tags around major mutations. The input reads are not modified."""
+    """
+    Correct the MIDSV tags around major mutations. The input reads are not modified.
+
+    `loci_reverted` are the loci at which each read has the original base that must not be corrected.
+    """
     if not regions:
         return reads
 
@@ -208,7 +230,14 @@ def correct_errors_around_major_mutations(
     ]
 
     reads_corrected = []
-    for read, before, after in zip(reads, zip(*alignments), zip(*corrected)):
+    for read, loci, before, after in zip(reads, loci_reverted, zip(*alignments), zip(*corrected)):
+        if loci:
+            after = tuple(
+                tags_before
+                if any(start <= i < end and tags_before[i - start] != tags_after[i - start] for i in loci)
+                else tags_after
+                for (start, end), tags_before, tags_after in zip(regions, before, after)
+            )
         if before != after:
             midsv_tags = read["MIDSV"].split(",")
             for (start, end), tags in zip(regions, after):

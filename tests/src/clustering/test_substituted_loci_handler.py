@@ -5,6 +5,7 @@ import pytest
 from DAJIN2.core.clustering.substituted_loci_handler import (
     calc_substitution_error_rates,
     extract_errors_at_substitutions,
+    find_reads_without_substitutions,
     realign_around_substitutions,
     restore_reversions,
     restore_substitutions,
@@ -102,10 +103,10 @@ def test_calc_substitution_error_rates():
 )
 def test_reversions_as_frequent_as_errors_are_restored(num_original, num_substituted, expected):
     reads = create_reads({"*TG": num_substituted, "=T": num_original})
-    restored = restore_reversions(reads, MUTATION_LOCI, {"*GT": 0.01})
+    restored = restore_reversions(reads, MUTATION_LOCI, {"*GT": 0.01}, set())
     assert sum("=T" in read["MIDSV"] for read in restored) == expected
     assert reads == create_reads({"*TG": num_substituted, "=T": num_original})
-    assert restore_reversions(reads, MUTATION_LOCI, {}) == reads
+    assert restore_reversions(reads, MUTATION_LOCI, {}, set()) == reads
 
 
 def test_reads_without_two_substitutions_are_not_restored():
@@ -113,8 +114,29 @@ def test_reads_without_two_substitutions_are_not_restored():
     counts = {major: 980, single: 8, double: 8, control: 4}
     reads = [{"MIDSV": midsv} for midsv, count in counts.items() for _ in range(count)]
     error_rates = dict.fromkeys(("*GT", "*AC", "*CG"), 0.02)
-    restored = restore_reversions(reads, [{"*"}, set(), {"*"}, {"*"}], error_rates)
+    restored = restore_reversions(reads, [{"*"}, set(), {"*"}, {"*"}], error_rates, set())
     assert Counter(read["MIDSV"] for read in restored) == {major: 988, double: 8, control: 4}
+
+
+def test_lacks_of_corrected_substitutions_are_counted():
+    major, single, double = "*TG,=A,*CA,*GC", "*TG,=A,*CA,=G", "=T,=A,*CA,=G"
+    reads = [{"MIDSV": midsv} for midsv, count in {major: 980, single: 8, double: 8}.items() for _ in range(count)]
+    mutation_loci, error_rates = [{"*"}, set(), {"*"}, {"*"}], dict.fromkeys(("*GT", "*AC", "*CG"), 0.02)
+    restored = restore_reversions(reads, mutation_loci, error_rates, {0, 2})
+    assert Counter(read["MIDSV"] for read in restored) == {major: 988, double: 8}
+    # Substitutions that have already been corrected are not modified
+    assert restore_reversions(reads, mutation_loci, error_rates, {0, 2, 3}) == reads
+
+
+def test_find_reads_without_substitutions():
+    major, single, double = "*TG,=A,*CA,*GC", "*TG,=A,*CA,=G", "=T,=A,=C,*GC"
+    misaligned = "=T,-A,=C,*GC"  # The substituted bases are aligned to the wrong positions
+    mutation_loci = [{"*"}, set(), {"*"}, {"*"}]
+    reads = [{"MIDSV": midsv} for midsv in [major] * 20 + [single, double, misaligned]]
+    assert find_reads_without_substitutions(reads, mutation_loci) == [set()] * 21 + [{0, 2}, set()]
+    # A deletion shared by many reads is not an error
+    reads = [{"MIDSV": midsv.replace("=A", "-A")} for midsv in [major] * 20 + [single, double]]
+    assert find_reads_without_substitutions(reads, mutation_loci) == [set()] * 21 + [{0, 2}]
 
 
 def _join(*tags: str) -> str:
@@ -158,3 +180,20 @@ def test_realign_around_substitutions(tags_control, substitution, tags_error, ex
         assert realign(900, 100, 0) == {_join(*tags_error)}
     # The substitution is too rare to explain the errors
     assert realign(10, 20, 970) == {_join(*tags_error)}
+
+
+@pytest.mark.parametrize("num_errors, is_realigned", [(60, True), (150, False)])
+def test_errors_in_homopolymers_next_to_a_substitution_are_realigned(num_errors, is_realigned):
+    """The control is CAAA and the allele is TAAA. Reads that lost A are aligned as the loss of C and a substitution."""
+    sequence, locus = "ACGTGCAAAGTCGA", 5
+    tags = [f"={base}" for base in sequence]
+    major, misaligned, expected = ([*tags] for _ in range(3))
+    major[locus] = expected[locus] = "*CT"
+    misaligned[locus : locus + 2] = "-C", "*AT"
+    expected[locus + 1] = "-A"
+    reads = [{"MIDSV": ",".join(major)}] * (1000 - num_errors) + [{"MIDSV": ",".join(misaligned)}] * num_errors
+    mutation_loci = [{"*"} if i == locus else set() for i in range(len(sequence))]
+    count_control = {"=": [100] * 14, "+": [0] * 14, "-": [0] * 14, "*": [0] * 14}
+    loss_rates = {("A", 3): [0.06] * 10}
+    realigned = realign_around_substitutions(reads, mutation_loci, count_control, sequence, loss_rates)
+    assert realigned[-1]["MIDSV"] == ",".join(expected if is_realigned else misaligned)

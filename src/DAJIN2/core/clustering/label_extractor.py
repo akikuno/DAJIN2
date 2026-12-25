@@ -14,6 +14,7 @@ from DAJIN2.core.clustering.strand_bias_handler import count_strand_distribution
 from DAJIN2.core.clustering.substituted_loci_handler import (
     calc_substitution_error_rates,
     extract_errors_at_substitutions,
+    find_reads_without_substitutions,
     realign_around_substitutions,
     restore_reversions,
     restore_substitutions,
@@ -119,7 +120,8 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
         count_control = fileio.load_pickle(path_count_control)
         # Substitutions near other major mutations are corrected together with them, and the others one by one
         regions = extract_regions(reads, count_control)
-        reads = correct_errors_around_major_mutations(reads, regions, sequence, loss_rates)
+        loci_reverted = find_reads_without_substitutions(reads, mutation_loci)
+        reads = correct_errors_around_major_mutations(reads, regions, sequence, loss_rates, loci_reverted)
         loci_in_regions = {i for start, end in regions for i in range(start, end)}
         isolated_loci = [set() if i in loci_in_regions else m for i, m in enumerate(mutation_loci)]
         reads = realign_around_substitutions(reads, isolated_loci, count_control, sequence, loss_rates)
@@ -127,7 +129,7 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
             reads, isolated_loci, count_control, sequence, error_rates, loss_rates
         )
         reads_corrected = restore_substitutions(reads, errors)
-        reads_corrected = restore_reversions(reads_corrected, isolated_loci, error_rates)
+        reads_corrected = restore_reversions(reads_corrected, mutation_loci, error_rates, loci_in_regions)
         fileio.write_jsonl(data=reads_corrected, file_path=path_sample)
 
         # Calculate scores to temporary files

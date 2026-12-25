@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import statistics
 import zlib
 from collections import Counter, defaultdict
 from itertools import chain
@@ -237,6 +238,17 @@ def call_consensus_insertion(insertion_tags: Counter, size: int) -> str | None:
     return "|".join([*(f"+{base}" for base in draft), draft_tag.split("|")[-1]])
 
 
+def select_sv_size(counts: dict[int, int]) -> int:
+    """
+    Return the most frequent size.
+
+    Sizes vary between reads because of sequencing errors. When two or more sizes are equally frequent, the one closest
+    to the median is used, so that the result does not depend on the order of reads.
+    """
+    median = statistics.median_low(Counter(counts).elements())
+    return max(counts, key=lambda size: (counts[size], -abs(size - median), size))
+
+
 def get_midsv_consensus_by_label(
     index_and_sv_size_by_label, path_midsv_sample, labels, sv_type, fasta_control
 ) -> dict[int, list[str]]:
@@ -251,7 +263,7 @@ def get_midsv_consensus_by_label(
                 frequency_counts[index][sv_size] += 1
 
         consensus_index_and_sv_size_by_label[label] = {
-            key: max(values, key=values.get) for key, values in frequency_counts.items()
+            key: select_sv_size(values) for key, values in frequency_counts.items()
         }
 
     midsv_by_label = {}

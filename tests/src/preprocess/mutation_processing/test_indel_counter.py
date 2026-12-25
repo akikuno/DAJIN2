@@ -249,3 +249,12 @@ def test_error_ratios_are_moderate_when_the_control_has_few_errors():
     ]
     assert ratios == sorted(ratios, reverse=True)
     assert ratios[0] < ratios[-1] * 1.3
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_error_ratios_do_not_depend_on_the_direction_of_the_sequence(step):
+    """The total percentages are the same at all the loci, but only the first half has more errors in the sample."""
+    sample, control = _indels(3.0, dict.fromkeys(range(500), 7.0)), _indels(5.0, dict.fromkeys(range(500), 1.0))
+    sample, control = ({key: values[::step] for key, values in indels.items()} for indels in (sample, control))
+    ratios = calc_error_ratios(sample, control, *_coverages(100_000))
+    assert ratios == pytest.approx({"+": 5 / 3, "-": 5 / 3, "*": 5 / 3}, rel=0.001)

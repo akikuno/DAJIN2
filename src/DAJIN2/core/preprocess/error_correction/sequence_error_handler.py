@@ -131,6 +131,7 @@ def detect_sequence_error_reads_in_sample(ARGS) -> None:
 
     midsv_sample = fileio.read_jsonl(path_midsv_sample)
     qnames_without_error = [m["QNAME"] for m, label in zip(midsv_sample, labels) if label == 0]
+    check_number_of_reads(len(qnames_without_error), ARGS.sample_name, min_reads=1)
 
     # Output QNAMEs of sequences with sequence errors and the fraction of sequence errors
     Path(ARGS.tempdir, ARGS.sample_name, "sequence_error").mkdir(parents=True, exist_ok=True)

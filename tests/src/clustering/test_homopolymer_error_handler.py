@@ -20,7 +20,15 @@ def test_estimate_loss_rate():
     assert estimate_loss_rate(loss_rates, "G", 2) == pytest.approx(0.04)
     # The other bases are used when the control does not have enough homopolymers of the base
     assert estimate_loss_rate(loss_rates, "A", 2) == pytest.approx(0.03, abs=0.002)
-    assert estimate_loss_rate(loss_rates, "T", 3) == estimate_loss_rate({}, "A", 1) == MAX_LOSS_RATE
+    assert estimate_loss_rate(loss_rates, "T", 3) == MAX_LOSS_RATE
+
+
+def test_loss_rates_are_not_overestimated_when_the_control_has_few_homopolymers():
+    loss_rates = {("A", 1): [0.001] * 50, ("C", 4): [0.02] * 9, ("G", 5): [0.06]}
+    # Shorter homopolymers are used until there are enough of them
+    assert estimate_loss_rate(loss_rates, "T", 5) == pytest.approx(0.02, abs=0.005)
+    assert estimate_loss_rate({("A", 1): [0.001] * 50}, "T", 18) == pytest.approx(0.001)
+    assert estimate_loss_rate({("A", 1): [0.5] * 9}, "A", 1) == estimate_loss_rate({}, "A", 1) == 0
 
 
 @pytest.mark.parametrize("num_errors, expected", [(0, True), (10, True), (15, True), (20, False)])

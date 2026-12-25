@@ -74,3 +74,14 @@ def test_no_aligned_sample_reads_are_reported(tmp_path):
 
     with pytest.raises(ValueError, match="Usable reads of sample aligned to the control allele: 0 "):
         detect_sequence_error_reads(ARGS, is_control=False)
+
+
+def test_samples_without_usable_reads_are_reported(tmp_path):
+    """Reads are aligned to the control allele, but all of them are regarded as sequence errors."""
+    write_reads(tmp_path, "control", ["=A,=C,=G,=T"] * 50 + ["=N,=N,=N,=T"] * 5)
+    write_reads(tmp_path, "sample", ["=N,=N,=N,=T"] * 5)
+    ARGS = SimpleNamespace(tempdir=tmp_path, control_name="control", sample_name="sample")
+    detect_sequence_error_reads(ARGS, is_control=True)
+
+    with pytest.raises(ValueError, match="Usable reads of sample aligned to the control allele: 0 "):
+        detect_sequence_error_reads(ARGS, is_control=False)

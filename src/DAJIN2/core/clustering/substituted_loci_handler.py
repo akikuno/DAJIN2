@@ -164,6 +164,28 @@ def calc_loss_rate_of_homopolymer(locus: int, sequence: str, count_control: dict
     return sum(count_control["-"][start:end]) / max(1, coverage_control)
 
 
+def is_loss_next_to_substitution(
+    tags: list[str],
+    tags_major: list[str],
+    num_errors: int,
+    num_substituted: int,
+    loss_rates: dict[tuple[str, int], list[float]],
+) -> bool:
+    """Return True when the additional mutation is a deletion as rare as sequencing errors in homopolymers."""
+    position = next(i for i, (tag, tag_major) in enumerate(zip(tags, tags_major)) if tag != tag_major)
+    if not tags[position].startswith("-"):
+        return False
+    base = tags[position][1]
+    bases = [tag[-1] for tag in tags_major]
+    start = end = position
+    while start > 0 and bases[start - 1] == base:
+        start -= 1
+    while end < len(bases) and bases[end] == base:
+        end += 1
+    loss_rate = max(MIN_ERROR_RATE, estimate_loss_rate(loss_rates, base, end - start))
+    return is_explained_by_errors(num_errors, num_errors + num_substituted, loss_rate)
+
+
 def find_realignments(
     counts: Counter,
     substitution: str,
@@ -181,17 +203,22 @@ def find_realignments(
     lost = sequence[start:locus] + sequence[locus + 1 : end]
     variants_control = create_tags_with_single_error(tags_control)
     num_reads = sum(counts.values())
+    num_substituted = round(num_reads * ratio)
 
     realignments = {}
     for seq, tags in create_tags_with_single_error(tags_major).items():
-        # Frequent sequences can be true alleles
-        if seq in {lost, sequence[start:end]} or counts[seq] / num_reads * 100 >= MAX_PERCENT_OF_OTHER_ERRORS:
+        if seq in {lost, sequence[start:end]}:
+            continue
+        # Frequent sequences can be true alleles. Their mutations have been detected at the loci before the realignment
+        if counts[seq] / num_reads * 100 >= MAX_PERCENT_OF_OTHER_ERRORS and (
+            seq in variants_control
+            or not is_loss_next_to_substitution(tags, tags_major, counts[seq], num_substituted, loss_rates)
+        ):
             continue
         # Some sequences can also be derived from the control allele by a single error
         if seq not in variants_control or ratio > 0.5:
             realignments[seq] = tags
 
-    num_substituted = round(num_reads * ratio)
     num_others = num_reads - num_substituted - counts[lost]
     num_expected = num_others * calc_loss_rate_of_homopolymer(locus, sequence, count_control)
     if is_loss_of_substituted_base(
@@ -287,12 +314,49 @@ def calc_substitution_error_rates(
     return {tag: count / coverages[tag[1]] for tag, count in counts.items() if count > 0 and coverages[tag[1]]}
 
 
-def restore_reversions(reads: list[dict], mutation_loci: list[set[str]], error_rates: dict[str, float]) -> list[dict]:
+def find_reads_without_substitutions(reads: list[dict], mutation_loci: list[set[str]]) -> list[set[int]]:
+    """
+    Return the loci at which each read has the original bases instead of two or more of the major substitutions.
+
+    Errors rarely occur at two substitutions. The original bases next to an insertion or a deletion that other reads do
+    not have are not included, because the substituted bases can be aligned to them.
+    """
+    substitutions = extract_major_substitutions(reads, mutation_loci)
+    if len(substitutions) < 2:
+        return [set() for _ in reads]
+
+    neighbors = {
+        i: range(max(0, i - NUM_FLANKING_BASES), min(len(mutation_loci), i + NUM_FLANKING_BASES + 1))
+        for i in substitutions
+    }
+    counts_indels = Counter()
+    for read in reads:
+        midsv_tags = read["MIDSV"].split(",")
+        counts_indels.update({i for loci in neighbors.values() for i in loci if midsv_tags[i][0] in "+-"})
+    major_indels = {i for i, n in counts_indels.items() if n / len(reads) * 100 >= MIN_PERCENT_OF_SUBSTITUTION}
+
+    loci_by_read = []
+    for read in reads:
+        midsv_tags = read["MIDSV"].split(",")
+        loci = {
+            i
+            for i, (substitution, _) in substitutions.items()
+            if midsv_tags[i] == f"={substitution[1]}"
+            and not any(midsv_tags[j][0] in "+-" and j not in major_indels for j in neighbors[i])
+        }
+        loci_by_read.append(loci if len(loci) >= 2 else set())
+    return loci_by_read
+
+
+def restore_reversions(
+    reads: list[dict], mutation_loci: list[set[str]], error_rates: dict[str, float], loci_corrected: set[int]
+) -> list[dict]:
     """
     Replace the bases misread as those of the control with the substitutions that most of the reads have.
 
     The rate of the errors varies between loci, so that twice the average rate is allowed.
     Reads that lack two or more of the substitutions are not modified, because errors rarely occur at both of them.
+    `loci_corrected` have already been corrected together with other mutations, and are used only to count the lacks.
     The input reads are not modified.
     """
     substitutions = {
@@ -316,7 +380,11 @@ def restore_reversions(reads: list[dict], mutation_loci: list[set[str]], error_r
     for i, substitution in substitutions.items():
         error_rate = error_rates.get(f"*{substitution[2]}{substitution[1]}", 0) * MIN_RATIO_TO_EXPECTED
         num_reads = num_original[i] + num_substituted[i]
-        if num_original[i] and is_explained_by_errors(num_original[i], num_reads, error_rate):
+        if (
+            i not in loci_corrected
+            and num_original[i]
+            and is_explained_by_errors(num_original[i], num_reads, error_rate)
+        ):
             reversions.add(i)
 
     restored = []

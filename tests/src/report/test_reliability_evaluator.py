@@ -17,7 +17,7 @@ def test_is_full_length(num_start, num_end, expected):
 
 
 def _reads(label: int, num_reads: int, midsv: str = "=A,=C") -> list[dict]:
-    return [{"LABEL": label, "READNUM": num_reads, "MIDSV": midsv}] * num_reads
+    return [{"LABEL": label, "ALLELE": "control", "READNUM": num_reads, "MIDSV": midsv}] * num_reads
 
 
 def test_evaluate_reliability():
@@ -31,7 +31,7 @@ def test_evaluate_reliability():
     }
     fragment = ",".join(["=N"] * 60 + ["=A"] * 100)
     result_sample = _reads(1, 100) + _reads(2, 90) + _reads(3, 6) + _reads(4, 3) + _reads(4, 1, fragment)
-    result = reliability_evaluator.evaluate_reliability(result_sample, cons_sequences, control, [])
+    result = reliability_evaluator.evaluate_reliability(result_sample, cons_sequences, {"control": control}, [])
 
     key_error, key_length = "Possible sequencing errors of", "Percent of full-length reads"
     assert {label: r[key_error] for label, r in result.items()} == {
@@ -100,8 +100,32 @@ def test_convert_midsv_to_sequence(midsv, expected):
 CONTROL = "".join(random.Random(0).choices("ACGT", k=400))
 
 
-def _to_midsv(sequence: str) -> str:
-    return ",".join("=" + base for base in sequence)
+def _to_midsv(sequence: str, reference: str = CONTROL) -> str:
+    """Align the sequence to the reference."""
+    tags, position = [], 0
+    for start, end, start_read, end_read in reliability_evaluator.extract_mutated_regions(reference, sequence):
+        tags += [f"={base}" for base in reference[position:start]]
+        bases, bases_read = reference[start:end], sequence[start_read:end_read]
+        num_inserted = max(0, len(bases_read) - len(bases))
+        inserted = "".join(f"+{base}|" for base in bases_read[:num_inserted])
+        tags_region = [f"*{base}{other}" for base, other in zip(bases, bases_read[num_inserted:])]
+        tags_region += [f"-{base}" for base in bases[len(tags_region) :]]
+        position = end
+        if not tags_region:
+            tags_region, position = [f"={reference[end]}"], end + 1
+        tags += [inserted + tags_region[0], *tags_region[1:]]
+    return ",".join(tags + [f"={base}" for base in reference[position:]])
+
+
+def _calc_percents(sequences, control, read_numbers, sample: list[str], reads_control: list[str]) -> dict:
+    """The reads are aligned to the control allele."""
+    return reliability_evaluator.calc_percents_of_reads_with_mutation(
+        sequences,
+        {"control": control},
+        read_numbers,
+        [(_to_midsv(read, control), "control") for read in sample],
+        [_to_midsv(read, control) for read in reads_control],
+    )
 
 
 def test_calc_percents_of_reads_with_mutation():
@@ -110,21 +134,15 @@ def test_calc_percents_of_reads_with_mutation():
     insertion = control[:100] + "".join(random.Random(1).choices("ACGT", k=60)) + control[100:]
     both = insertion[:260] + insertion[261:]
     sequences = {1: control, 2: homopolymer, 3: insertion, 4: both}
-    sample = [_to_midsv(s) for s in [control] * 5 + [homopolymer] * 2 + [insertion] * 2 + [both]]
-    reads_control = [_to_midsv(s) for s in [control] * 9 + [homopolymer]]
-    # Fragments without the loci are not included in the denominators
-    reads_control += [_to_midsv(control[300:])] * 10
-    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
-        sequences, control, dict.fromkeys(sequences, 1), sample, reads_control
-    )
+    sample = [control] * 5 + [homopolymer] * 2 + [insertion] * 2 + [both]
+    reads_control = [control] * 9 + [homopolymer]
+    percents = _calc_percents(sequences, control, dict.fromkeys(sequences, 1), sample, reads_control)
     assert percents == {2: (30.0, 10.0), 3: (30.0, 0.0), 4: (30.0, 10.0)}
 
 
 def test_calc_percents_of_reads_with_mutation_when_no_read_has_the_consensus():
     deletion, mixture = CONTROL[:200] + CONTROL[205:], CONTROL[:200] + "GG" + CONTROL[205:]
-    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
-        {1: mixture}, CONTROL, {1: 5}, [_to_midsv(deletion)] * 5, [_to_midsv(CONTROL)] * 5
-    )
+    percents = _calc_percents({1: mixture}, CONTROL, {1: 5}, [deletion] * 5, [CONTROL] * 5)
     assert percents == {1: (0.0, 0.0)}
 
 
@@ -145,10 +163,8 @@ def test_reads_with_the_original_sequence_are_not_counted_as_mutated():
     original, mutated = "GATTACAGATCCGT", "GATTACTGATCCGT"
     allele, control = CONTROL[:200] + mutated + CONTROL[200:], CONTROL[:200] + original + CONTROL[200:]
     decoy = mutated + CONTROL[200:214]
-    reads = [_to_midsv(control + CONTROL[180:200] + decoy)] * 9 + [_to_midsv(allele)]
-    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
-        {1: allele}, control, {1: 1}, reads, reads[:9]
-    )
+    reads = [control[:-20] + CONTROL[180:200] + decoy + control[-20:]] * 9 + [allele]
+    percents = _calc_percents({1: allele}, control, {1: 1}, reads, reads[:9])
     assert percents == {1: (10.0, 0.0)}
 
 
@@ -171,10 +187,8 @@ def test_reads_of_other_mutant_alleles_are_included_in_the_denominators():
     """In a homozygous sample, no read has the original sequence."""
     major = CONTROL[:200] + "GATTAC" + CONTROL[200:]
     error = CONTROL[:200] + "GATAC" + CONTROL[200:]
-    sample = [_to_midsv(major)] * 95 + [_to_midsv(error)] * 5
-    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
-        {1: major, 2: error}, CONTROL, {1: 95, 2: 5}, sample, [_to_midsv(CONTROL)] * 10
-    )
+    sample = [major] * 95 + [error] * 5
+    percents = _calc_percents({1: major, 2: error}, CONTROL, {1: 95, 2: 5}, sample, [CONTROL] * 10)
     assert percents == {1: (95.0, 0.0), 2: (5.0, 0.0)}
 
 
@@ -182,11 +196,9 @@ def test_mutations_shared_with_a_more_abundant_allele_are_not_used():
     major = CONTROL[:100] + "GATTAC" + CONTROL[100:]
     minor = major[:300] + major[301:]
     control_with_error = CONTROL[:294] + CONTROL[295:]
-    sample = [_to_midsv(major)] * 95 + [_to_midsv(minor)] * 5
-    reads_control = [_to_midsv(CONTROL)] * 96 + [_to_midsv(control_with_error)] * 4
-    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
-        {1: major, 2: minor}, CONTROL, {1: 95, 2: 5}, sample, reads_control
-    )
+    sample = [major] * 95 + [minor] * 5
+    reads_control = [CONTROL] * 96 + [control_with_error] * 4
+    percents = _calc_percents({1: major, 2: minor}, CONTROL, {1: 95, 2: 5}, sample, reads_control)
     assert percents == {1: (100.0, 0.0), 2: (5.0, 4.0)}
 
 
@@ -196,3 +208,83 @@ def test_parents_of_chimeras_are_twice_as_abundant(num_parent, expected):
     sequences = {1: left, 2: right, 3: left[:307] + "CCTTGGA" + left[307:]}
     parents = reliability_evaluator.find_parents_of_chimeras(sequences, {1: 20, 2: num_parent, 3: 5})
     assert parents == expected
+
+
+def test_fragments_without_the_locus_are_not_included_in_the_denominators():
+    allele = CONTROL[:200] + "GATTAC" + CONTROL[200:]
+    fragment = ",".join(["=N"] * 300 + [f"={base}" for base in CONTROL[300:]])
+    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
+        {1: allele},
+        {"control": CONTROL},
+        {1: 5},
+        [(midsv, "control") for midsv in [_to_midsv(allele)] * 5 + [_to_midsv(CONTROL)] * 5 + [fragment] * 10],
+        [_to_midsv(CONTROL)] * 5 + [fragment] * 10,
+    )
+    assert percents == {1: (50.0, 0.0)}
+
+
+def test_similar_sequences_at_other_loci_are_not_counted():
+    """The reads of the third allele have the mutated sequence at another locus, and lack the original sequence."""
+    allele = CONTROL[:200] + "GATTACAG" + CONTROL[200:]
+    third = CONTROL[:190] + "CCATTGCA" + CONTROL[210:320] + CONTROL[180:200] + "GATTACAG" + CONTROL[200:220]
+    third += CONTROL[320:]
+    sample = [CONTROL] * 60 + [allele] * 10 + [third] * 30
+    percents = _calc_percents({1: CONTROL, 2: third, 3: allele}, CONTROL, {1: 60, 2: 30, 3: 10}, sample, [CONTROL] * 9)
+    assert percents[3] == (10.0, 0.0)
+
+
+INSERTED = "".join(random.Random(2).choices("ACGT", k=120))
+
+
+@pytest.mark.parametrize(
+    "large_mutation",
+    [
+        CONTROL[:150] + INSERTED + CONTROL[150:],
+        CONTROL[:150] + CONTROL[230:],
+        CONTROL[:150] + CONTROL[150:230][::-1].translate(str.maketrans("ACGT", "TGCA")) + CONTROL[230:],
+    ],
+    ids=["insertion", "deletion", "inversion"],
+)
+@pytest.mark.parametrize("is_aligned_to_mutant", [False, True])
+def test_large_mutations_shared_with_a_more_abundant_allele_are_not_used(large_mutation, is_aligned_to_mutant):
+    minor = large_mutation[:50] + "GATTACAG" + large_mutation[50:]
+    fasta_alleles = {"control": CONTROL, "mutant": large_mutation}
+    allele = "mutant" if is_aligned_to_mutant else "control"
+    reads = [large_mutation] * 80 + [minor] * 20
+    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
+        {1: large_mutation, 2: minor},
+        fasta_alleles,
+        {1: 80, 2: 20},
+        [(_to_midsv(read, fasta_alleles[allele]), allele) for read in reads],
+        [_to_midsv(CONTROL)] * 10,
+    )
+    assert percents == {1: (100.0, 0.0), 2: (20.0, 0.0)}
+
+
+def test_reads_with_another_large_insertion_are_included_in_the_denominators():
+    other = CONTROL[:200] + INSERTED[::-1] + CONTROL[200:]
+    allele = CONTROL[:200] + INSERTED + CONTROL[200:]
+    percents = _calc_percents({1: other, 2: allele}, CONTROL, {1: 75, 2: 25}, [other] * 75 + [allele] * 25, [CONTROL])
+    assert percents == {1: (75.0, 0.0), 2: (25.0, 0.0)}
+
+
+def test_mutated_regions_of_a_large_insertion_are_not_divided():
+    minor = CONTROL[:200] + INSERTED + CONTROL[200:260] + CONTROL[261:]
+    regions = reliability_evaluator.extract_mutated_regions(CONTROL, minor)
+    assert regions[0] == (200, 200, 200, 320)
+    assert [end - start for start, end, _, _ in regions] == [0, 1]
+
+
+def test_errors_next_to_a_shared_substitution_are_found_in_the_control():
+    """No control reads have the substitution, but they lose a base of the homopolymer next to it."""
+    control = CONTROL[:200] + "GCAAAAGT" + CONTROL[200:]
+    major = control[:201] + "T" + control[202:]
+    error, error_control = major[:203] + major[204:], control[:203] + control[204:]
+    percents = _calc_percents(
+        {1: major, 2: error},
+        control,
+        {1: 90, 2: 10},
+        [major] * 90 + [error] * 10,
+        [control] * 92 + [error_control] * 8,
+    )
+    assert percents == {1: (90.0, 0.0), 2: (10.0, 8.0)}

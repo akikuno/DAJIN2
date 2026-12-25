@@ -7,6 +7,7 @@ from DAJIN2.core.preprocess.structural_variants.sv_detector import (
     call_consensus_insertion,
     get_index_and_sv_size,
     polish_sequence,
+    select_sv_size,
 )
 
 
@@ -128,3 +129,12 @@ def test_consensus_insertion_exists_when_other_lengths_are_abundant():
 )
 def test_polish_sequence(draft, sequences, expected):
     assert polish_sequence(draft, sequences) == expected
+
+
+@pytest.mark.parametrize(
+    "sizes, expected",
+    [([60, 60, 90], 60), ([57, 61, 60, 90, 20], 60), ([58, 58, 62, 62], 58), ([100, 100, 60, 60, 98], 100)],
+)
+def test_select_sv_size_does_not_depend_on_the_order_of_reads(sizes, expected):
+    for values in (sizes, sizes[::-1], sorted(sizes)):
+        assert select_sv_size(dict(Counter(values))) == expected
