@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import gzip
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 import numpy as np
@@ -11,8 +11,8 @@ from sklearn.gaussian_process.kernels import RBF, ConstantKernel, WhiteKernel
 from sklearn.linear_model import LogisticRegression
 
 from DAJIN2.core.preprocess.error_correction.sequence_error_fastq import (
+    extract_qname_from_fastq_identifier,
     format_fastq_record,
-    split_fastq_records_by_qname,
 )
 from DAJIN2.utils import fileio, midsv_handler
 from DAJIN2.utils.allele_handler import to_allele_key
@@ -28,7 +28,7 @@ def convert_nm_tag(midsv_tags: list[str]) -> str:
     return "".join(["N" if midsv_handler.is_n_tag(tag) else "M" for tag in midsv_tags])
 
 
-def extract_n_features(nm_tags: list[str]) -> np.ndarray[np.float64]:
+def extract_n_features(nm_tags: Iterable[str]) -> np.ndarray[np.float64]:
     """Extract N ratio and maximum N-run length from NM feature strings."""
     features = []
     for s in nm_tags:
@@ -75,11 +75,11 @@ def detect_sequence_error_reads_in_control(ARGS) -> None:
     path_error_fraction.write_text(str(error_fraction) + "\n")
 
 
-def load_midsv_to_nm_tags(file_path: Path, filter_condition: Callable) -> list[str]:
+def load_midsv_to_nm_tags(file_path: Path, filter_condition: Callable) -> Iterator[str]:
     """Load MIDSV records and convert them to NM feature strings."""
     midsv = fileio.read_jsonl(file_path)
     filtered_midsv = (m for m in midsv if filter_condition(m))
-    return [convert_nm_tag(m["MIDSV"].split(",")) for m in filtered_midsv]
+    return (convert_nm_tag(m["MIDSV"].split(",")) for m in filtered_midsv)
 
 
 def detect_sequence_error_reads_in_sample(ARGS) -> None:
@@ -91,7 +91,7 @@ def detect_sequence_error_reads_in_sample(ARGS) -> None:
         ARGS.tempdir, ARGS.control_name, "midsv", control_key, f"{ARGS.control_name}_midsv.jsonl"
     )
     nm_tags_without_error = load_midsv_to_nm_tags(path_midsv_control, lambda m: m["QNAME"] in qnames_without_error)
-    nm_tags_with_error: list[str] = load_midsv_to_nm_tags(
+    nm_tags_with_error = load_midsv_to_nm_tags(
         path_midsv_control,
         lambda m: m["QNAME"] not in qnames_without_error,
     )
@@ -99,16 +99,18 @@ def detect_sequence_error_reads_in_sample(ARGS) -> None:
     n_features_without_error = extract_n_features(nm_tags_without_error)
     n_features_with_error = extract_n_features(nm_tags_with_error)
 
-    X = np.vstack([n_features_without_error, n_features_with_error])
-    y = np.array([0] * len(n_features_without_error) + [1] * len(n_features_with_error))
-    clf = LogisticRegression(random_state=0).fit(X, y)
-
     path_midsv_sample = Path(ARGS.tempdir, ARGS.sample_name, "midsv", control_key, f"{ARGS.sample_name}_midsv.jsonl")
     midsv_sample = fileio.read_jsonl(path_midsv_sample)
-    nm_tags_sample = [convert_nm_tag(m["MIDSV"].split(",")) for m in midsv_sample]
+    nm_tags_sample = (convert_nm_tag(m["MIDSV"].split(",")) for m in midsv_sample)
 
     n_features_sample = extract_n_features(nm_tags_sample)
-    labels = clf.predict(n_features_sample)
+    if len(n_features_with_error) == 0 or len(n_features_without_error) == 0:
+        # Sequence errors cannot be learned when all control reads are the same, such as reads without unknown bases
+        labels = np.zeros(len(n_features_sample), dtype=int)
+    else:
+        X = np.vstack([n_features_without_error, n_features_with_error])
+        y = np.array([0] * len(n_features_without_error) + [1] * len(n_features_with_error))
+        labels = LogisticRegression(random_state=0).fit(X, y).predict(n_features_sample)
 
     midsv_sample = fileio.read_jsonl(path_midsv_sample)
     qnames_without_error = [m["QNAME"] for m, label in zip(midsv_sample, labels) if label == 0]
@@ -143,20 +145,17 @@ def split_fastq_by_sequence_error(ARGS, is_control: bool = False) -> None:
     path_fastq = Path(ARGS.tempdir, NAME, "fastq", f"{NAME}.fastq.gz")
     path_fastq_error = Path(ARGS.tempdir, NAME, "fastq", f"{NAME}_sequence_error.fastq.gz")
 
-    fastq: list[dict] = read_fastq(path_fastq)
-
-    fastq_passed, fastq_error = split_fastq_records_by_qname(fastq, qnames_without_error)
+    path_fastq_passed = path_fastq.with_name(f"tmp_{path_fastq.name}")
 
     # -----------------------------------------------------
     # Output FASTQ files
     # -----------------------------------------------------
-    with gzip.open(path_fastq, "wt") as f:
-        for read in fastq_passed:
+    with gzip.open(path_fastq_passed, "wt") as f_passed, gzip.open(path_fastq_error, "wt") as f_error:
+        for read in read_fastq(path_fastq):
+            qname = extract_qname_from_fastq_identifier(read["identifier"])
+            f = f_passed if qname in qnames_without_error else f_error
             f.write(format_fastq_record(read))
-
-    with gzip.open(path_fastq_error, "wt") as f:
-        for read in fastq_error:
-            f.write(format_fastq_record(read))
+    path_fastq_passed.replace(path_fastq)
 
 
 ###############################################################################

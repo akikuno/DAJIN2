@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 import sys
 import types
 from pathlib import Path
@@ -80,7 +81,10 @@ def test_export_to_vcf_skips_false_positive_when_consensus_matches_control(tmp_p
 
     path_vcf = Path(tmp_path, "report", "VCF", "sample", "sample_allele02_control_intact_35.0%.vcf")
     contents = path_vcf.read_text(encoding="utf-8").strip().splitlines()
-    assert contents == ["##fileformat=VCFv4.3", "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO"]
+    assert contents[0] == "##fileformat=VCFv4.3"
+    assert [line for line in contents if not line.startswith("##")] == [
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO"
+    ]
 
 
 def test_export_to_vcf_emits_multiple_insertions_from_consensus_alignment(tmp_path, monkeypatch):
@@ -100,13 +104,14 @@ def test_export_to_vcf_emits_multiple_insertions_from_consensus_alignment(tmp_pa
     )
 
     path_vcf = Path(tmp_path, "report", "VCF", "sample", "sample_allele01_flox_intact_53.021%.vcf")
-    records = path_vcf.read_text(encoding="utf-8").strip().splitlines()[2:]
+    lines = path_vcf.read_text(encoding="utf-8").strip().splitlines()
+    records = [line for line in lines if not line.startswith("#")]
 
     assert len(records) == 2
-    assert records[0].startswith("chr1\t100\tallele01_flox_intact_53.021%25\tA\tAT")
-    assert "SVLEN=1" in records[0]
-    assert records[1].startswith("chr1\t102\tallele01_flox_intact_53.021%25\tC\tCGG")
-    assert "SVLEN=2" in records[1]
+    assert records[0].startswith("chr1\t101\tallele01_flox_intact_53.021%25_1\tA\tAT")
+    assert "SVLEN" not in records[0]
+    assert records[1].startswith("chr1\t103\tallele01_flox_intact_53.021%25_2\tC\tCGG")
+    assert "SVLEN" not in records[1]
 
 
 def test_convert_records_to_genomic_coordinates_minus_strand_sanitizes_inserted_sequence():
@@ -155,9 +160,9 @@ def test_midsv_to_vcf_records_deletion_following_insertion():
     midsv_tags = ["=A", "+T|+T|-C", "-G", "=T"]
     records = report.vcf_exporter._midsv_to_vcf_records(midsv_tags, "chr1", 0, "allele01", 50)
 
-    assert [(r["POS"], r["REF"], r["ALT"]) for r in records] == [(1, "A", "ATT"), (1, "A", "<DEL>")]
-    assert records[1]["INFO"]["SEQ"] == "CG"
-    assert records[1]["INFO"]["END"] == 3
+    assert [(r["POS"], r["REF"], r["ALT"]) for r in records] == [(2, "CG", "TT")]
+    assert records[0]["INFO"]["TYPE"] == "DELINS"
+    assert records[0]["INFO"]["END"] == 3
 
 
 def test_midsv_to_vcf_records_ignores_unsequenced_ends():
@@ -191,7 +196,9 @@ def test_export_to_vcf_reports_predicted_inversion(tmp_path):
     assert len(records) == 1
     assert records[0][1] == "3"
     assert records[0][3:5] == ["C", "<INV>"]
-    assert "SVLEN=6;SEQ=CGGTTA" in records[0][7]
+    assert "SVTYPE=INV;SEQ=CGGTTA" in records[0][7]
+    assert "SVLEN" not in records[0][7]
+    assert "END=9" in records[0][7]
 
 
 def test_deletion_on_minus_strand_uses_preceding_base_position():
@@ -205,7 +212,62 @@ def test_deletion_on_minus_strand_uses_preceding_base_position():
     assert record["INFO"]["SEQ"] == "CG"
 
 
-def test_deletion_from_first_base_has_unknown_preceding_base():
-    records = report.vcf_exporter._midsv_to_vcf_records(["-A", "=C"], "chr1", 0, "allele01", 50)
+def test_deletion_from_first_base_is_described_with_following_base(tmp_path):
+    _write_control(tmp_path, "ACGT")
+    report.vcf_exporter.export_to_vcf(
+        tmp_path, "sample", None, {"allele01|deletion01|SV|100%": ["-A", "-C", "=G", "=T"]}
+    )
+    path_vcf = next((tmp_path / "report" / "VCF" / "sample").glob("*.vcf"))
+    records = [line.split("\t") for line in path_vcf.read_text().splitlines() if not line.startswith("#")]
 
-    assert [(r["POS"], r["REF"], r["INFO"]["END"]) for r in records] == [(0, "N", 1)]
+    assert [(r[1], r[3], r[4]) for r in records] == [("1", "ACG", "G")]
+
+
+def _write_control(tmp_path, sequence: str) -> None:
+    path_fasta = tmp_path / "sample" / "fasta" / f"{to_allele_key('control')}.fasta"
+    path_fasta.parent.mkdir(parents=True)
+    path_fasta.write_text(f">control\n{sequence}\n")
+
+
+def _export_records(tmp_path, allele: str, midsv_tags: list[str]) -> list[tuple[str, str, str]]:
+    """Return (POS, ALT, END) of the exported records."""
+    report.vcf_exporter.export_to_vcf(tmp_path, "sample", None, {f"allele01|{allele}|indels|100%": midsv_tags})
+    path_vcf = next((tmp_path / "report" / "VCF" / "sample").glob("*.vcf"))
+    records = [line.split("\t") for line in path_vcf.read_text().splitlines() if not line.startswith("#")]
+    return [(r[1], r[4], r[7].split("END=")[1].split(";")[0]) for r in records]
+
+
+def test_export_to_vcf_reports_predicted_deletion_with_short_flank(tmp_path):
+    control = "".join(random.Random(1).choices("ACGT", k=3800))
+    _write_control(tmp_path, control)
+    midsv_tags = [f"-{base}" if 40 <= i < 3300 else f"={base}" for i, base in enumerate(control)]
+
+    assert _export_records(tmp_path, "deletion01", midsv_tags) == [("40", "<DEL>", "3300")]
+
+
+def test_export_to_vcf_reports_user_defined_deletion_with_split_alignment(tmp_path):
+    """The left flank is aligned separately from the right flank, and not at all by map-ont."""
+    control = "".join(random.Random(1).choices("ACGT", k=3800))
+    _write_control(tmp_path, control)
+    # The bases on both sides of the junction must differ so that the position is unique.
+    start = next(i for i in range(365, 400) if control[i] != control[i + 2660] and control[i - 1] != control[i + 2659])
+    allele = control[:start] + control[start + 2660 :]
+
+    records = _export_records(tmp_path, "knockout", [f"={base}" for base in allele])
+
+    assert records == [(str(start), "<DEL>", str(start + 2660))]
+
+
+def test_export_to_vcf_does_not_hide_unaligned_end_of_sequenced_allele(tmp_path):
+    rng = random.Random(1)
+    control = "".join(rng.choices("ACGT", k=3000))
+    _write_control(tmp_path, control)
+    allele = "".join(rng.choices("ACGT", k=30)) + control[1000:]
+
+    records = _export_records(tmp_path, "knockout", [f"={base}" for base in allele])
+
+    # The first 1000 bases are replaced with 30 bases
+    assert len(records) == 1
+    position, alternate, end = records[0]
+    assert (position, end) == ("1", "1000")
+    assert allele.startswith(alternate)

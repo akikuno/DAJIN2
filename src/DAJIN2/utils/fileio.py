@@ -112,21 +112,19 @@ def is_gzip_file(path_file: str | Path) -> bool:
 
 
 def read_lines(path_fastx: str | Path) -> Iterator[str]:
-    if is_gzip_file(path_fastx):
-        with gzip.open(path_fastx, "rt") as f:
-            yield from [line.strip() for line in f]
-    else:
-        with open(path_fastx) as f:
-            yield from [line.strip() for line in f]
+    """Yield stripped lines one by one, without loading the whole file into memory."""
+    open_func = gzip.open if is_gzip_file(path_fastx) else open
+    with open_func(path_fastx, "rt") as f:
+        for line in f:
+            yield line.strip()
 
 
 def detect_fastx_format(path_fastx: str | Path) -> str:
-    fastx_iterator = read_lines(path_fastx)
-    lines = [next(fastx_iterator).strip() for _ in range(4)]
+    first_line = next((line for line in read_lines(path_fastx) if line), "")
 
-    if lines[0].startswith(">"):
+    if first_line.startswith(">"):
         return "FASTA"
-    elif lines[0].startswith("@") and lines[2].startswith("+"):
+    elif first_line.startswith("@"):
         return "FASTQ"
     raise ValueError("File format is unknown. The input does not appear to be in FASTA or FASTQ format.")
 

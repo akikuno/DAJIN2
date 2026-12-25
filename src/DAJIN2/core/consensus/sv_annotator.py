@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from DAJIN2.utils.midsv_handler import is_inversion_tag
+
 ###############################################################################
 # annotate_sv_allele
 ###############################################################################
@@ -11,7 +13,7 @@ def annotate_sv_allele(cons_midsv_tag: list[str], sv_midsv_tag: list[str]) -> li
     idx = 0
     num_deletion = 0
     num_insertion = 0
-    while idx < len(sv_midsv_tag) and idx - num_deletion + num_insertion < len(cons_midsv_tag):
+    while idx < len(sv_midsv_tag):
         sv_tag = sv_midsv_tag[idx]
 
         # Deletion
@@ -27,12 +29,12 @@ def annotate_sv_allele(cons_midsv_tag: list[str], sv_midsv_tag: list[str]) -> li
 
         # Inversion
         elif sv_tag.islower():
-            cons_midsv_tag_with_sv_tag.append(cons_midsv_tag[idx].lower())
+            cons_midsv_tag_with_sv_tag.append(cons_midsv_tag[idx - num_deletion + num_insertion].lower())
             idx += 1
 
         # Insertion
         elif sv_tag.startswith("+"):
-            idx_insertion = idx + num_insertion
+            idx_insertion = idx - num_deletion + num_insertion
             end_insertion = idx_insertion + sv_tag.count("|")
             insertions = []
             while idx_insertion < len(cons_midsv_tag) and idx_insertion < end_insertion:
@@ -42,25 +44,24 @@ def annotate_sv_allele(cons_midsv_tag: list[str], sv_midsv_tag: list[str]) -> li
                     insertions.append(f"+{cons_tag[-1]}")
 
                 elif cons_tag.startswith("+"):
-                    ins_tag = "|".join(cons_tag.split("|")[:-1])
-                    last_tag = cons_tag.split("|")[-1]
-                    if last_tag.startswith("-"):
-                        last_tag = ""
-                    else:
-                        last_tag = f"+{last_tag[-1]}"
-                    insertions.append("|".join([ins_tag, last_tag]))
-                elif cons_tag.startswith("-"):
-                    pass
+                    *inserted_tags, last_tag = cons_tag.split("|")
+                    insertions.extend(inserted_tags)
+                    if not last_tag.startswith("-"):
+                        insertions.append(f"+{last_tag[-1]}")
 
                 idx_insertion += 1
 
-            # Skip when last_tag is missing
-            while cons_midsv_tag[idx_insertion].startswith("-"):
-                num_insertion += 1
-                idx_insertion += 1
-
-            insertions = f"{'|'.join(insertions)}|{cons_midsv_tag[idx_insertion]}"
-            cons_midsv_tag_with_sv_tag.append(insertions)
+            sv_anchor = sv_tag.split("|")[-1]
+            if sv_anchor.startswith("-"):
+                # The base following the insertion is absent from the SV allele, so no consensus tag corresponds to it
+                anchor = sv_anchor
+                num_deletion += 1
+            else:
+                # The base following the insertion can itself be deleted (e.g. "+C|+C|-G")
+                anchor = cons_midsv_tag[idx_insertion]
+                if is_inversion_tag(sv_anchor):
+                    anchor = anchor.lower()
+            cons_midsv_tag_with_sv_tag.append("|".join([*insertions, anchor]))
 
             num_insertion += sv_tag.count("|")
             idx += 1

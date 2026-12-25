@@ -30,7 +30,7 @@ def recalculate_sam_coordinates_to_reference(sam: list[list[str]], genome_coordi
         sam_contents = sam_handler.revcomp_sam(sam_contents, genome_coordinates["end"])
     else:
         for s in sam_contents:
-            s[3] = str(int(s[3]) + genome_coordinates["start"] - 1)
+            s[3] = str(int(s[3]) + genome_coordinates["start"])  # "start" is 0-based (BED)
 
     return sam_headers + sam_contents
 
@@ -57,7 +57,7 @@ def group_by_allele_name(sam_contents: list[str], result_sample: list[dict]) -> 
     idx_sam_contents = 0
     idx_result_sample = 0
     while idx_sam_contents < len(sam_contents) and idx_result_sample < len(result_sample_sorted):
-        alignments_sam = sam_contents[idx_sam_contents][:-1]  # Discard CS tags to reduce file size
+        alignments_sam = sam_contents[idx_sam_contents]
         alignments_clsut_sample = result_sample_sorted[idx_result_sample]
         qname_sam = alignments_sam[0]
 
@@ -105,18 +105,27 @@ def split_headers_and_contents(sam: list) -> tuple:
     return sam_headers, sam_contents
 
 
-def write_sam_to_bam(sam: list[list[str]], path_bam: str | Path, threads: int = 1) -> None:
-    # Format SAM
-    formatted_sam = "\n".join("\t".join(s) for s in sam) + "\n"
+def discard_cs_tag(record: list[str]) -> list[str]:
+    """
+    Discard the cs tag to reduce memory usage and file size.
 
+    It also becomes inconsistent with the alignment after trimming or reverse complementation.
+    """
+    return [field for field in record if not field.startswith("cs:Z:")]
+
+
+def write_sam_to_bam(sam: list[list[str]], path_bam: str | Path, threads: int = 1) -> None:
     # Write SAM to a temporary file
     path_sam = Path(path_bam.parent, f"temp_{uuid.uuid4()}.sam")
     with open(path_sam, "w", newline="\n", encoding="utf-8") as f:
-        f.write(formatted_sam)
+        f.writelines("\t".join(s) + "\n" for s in sam)
 
     # Convert SAM to BAM
     pysam.sort("-@", f"{threads}", "-o", str(path_bam), str(path_sam))
-    pysam.index("-@", f"{threads}", str(path_bam))
+    # The BAI format cannot index chromosomes longer than 512 Mb
+    with pysam.AlignmentFile(str(path_bam)) as bam_file:
+        index_format = "-c" if max(bam_file.lengths, default=0) > 2**29 else "-b"
+    pysam.index("-@", f"{threads}", index_format, str(path_bam))
     # Remove temporary file
     path_sam.unlink()
 
@@ -127,6 +136,8 @@ def update_genome_coordinates(sam: list, genome_coordinates: dict | None) -> lis
 
     sam_records = sam.copy()
     sam_records = sam_handler.remove_microhomology(sam_records)
+    sam_headers, sam_contents = split_headers_and_contents(sam_records)
+    sam_records = sam_headers + sam_handler.mark_supplementary_alignments(sam_contents)
     # Update @SQ headers if genome coordinates are available (from --genome or --genome-coordinate)
     if genome_coordinates.get("chrom") and genome_coordinates.get("chrom_size"):
         return recalculate_sam_coordinates_to_reference(sam_records, genome_coordinates)
@@ -147,7 +158,9 @@ def export_sequence_error_to_bam(TEMPDIR, NAME, genome_coordinates, THREADS) -> 
     path_fasta = Path(TEMPDIR, NAME, "fasta", f"{to_allele_key('control')}.fasta")
     preset = "map-ont"
 
-    sam_records = [record.split("\t") for record in to_sam(path_fasta, path_fastq, preset=preset, threads=THREADS)]
+    sam_records = [
+        discard_cs_tag(record.split("\t")) for record in to_sam(path_fasta, path_fastq, preset=preset, threads=THREADS)
+    ]
     sam_updated = update_genome_coordinates(sam_records, genome_coordinates)
 
     # Output SAM and BAM
@@ -158,7 +171,7 @@ def export_sequence_error_to_bam(TEMPDIR, NAME, genome_coordinates, THREADS) -> 
 def export_to_bam(TEMPDIR, NAME, genome_coordinates, THREADS, RESULT_SAMPLE=None, is_control=False) -> None:
     path_sam_input = resolve_best_sam_path(TEMPDIR, NAME, allele="control")
 
-    sam_records = list(fileio.read_sam(path_sam_input))
+    sam_records = [discard_cs_tag(record) for record in fileio.read_sam(path_sam_input)]
     sam_updated = update_genome_coordinates(sam_records, genome_coordinates)
 
     rng = random.Random()

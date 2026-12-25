@@ -16,11 +16,19 @@ from src.DAJIN2.core.consensus import sv_annotator
         # Inversion
         (["=A", "=C", "=C", "=A"], ["=A", "=c", "=c", "=A"], ["=A", "=c", "=c", "=A"]),
         (["=A", "-C", "*CG", "+T|=C", "=A"], ["=A", "=c", "=c", "=c", "=A"], ["=A", "-c", "*cg", "+t|=c", "=A"]),
+        # Insertion before inversion
+        (["=A", "=G", "=C", "=C", "=A"], ["=A", "+G|=c", "=c", "=A"], ["=A", "+G|=c", "=c", "=A"]),
         # Insertion
         (["=A", "=C", "=C", "=G", "=T"], ["=A", "+C|+C|=G", "=T"], ["=A", "+C|+C|=G", "=T"]),
         (["=A", "=C", "-C", "=G", "=T"], ["=A", "+C|+C|=G", "=T"], ["=A", "+C|=G", "=T"]),
-        (["=A", "=C", "=C", "-G", "=T"], ["=A", "+C|+C|=G", "=T"], ["=A", "+C|+C|=T"]),
-        (["=A", "=C", "=C", "-G", "-T", "=A"], ["=A", "+C|+C|=G", "=T", "=A"], ["=A", "+C|+C|=A"]),
+        (["=A", "=C", "=C", "-G", "=T"], ["=A", "+C|+C|=G", "=T"], ["=A", "+C|+C|-G", "=T"]),
+        (["=A", "=C", "=C", "-G", "-T", "=A"], ["=A", "+C|+C|=G", "=T", "=A"], ["=A", "+C|+C|-G", "-T", "=A"]),
+        # Deletion that continues to the end
+        (["=A", "=C", "=C", "-G"], ["=A", "+C|+C|=G"], ["=A", "+C|+C|-G"]),
+        # Insertion and its following base are deleted
+        (["=A", "-C", "-C", "-G", "=T"], ["=A", "+C|+C|=G", "=T"], ["=A", "-G", "=T"]),
+        # Insertion within the inserted sequence, followed by a deleted base
+        (["=A", "+T|-C", "=C", "=G"], ["=A", "+C|+C|=G"], ["=A", "+T|+C|=G"]),
         # Complex insertion
         (
             ["=A", "=C", "=C", "=G", "=A", "=C", "=C", "=G", "=A"],

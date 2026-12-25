@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import html
 import re
+
+from DAJIN2.utils.midsv_handler import is_inversion_tag
 
 ###############################################################################
 # HTML Builder
@@ -8,9 +11,10 @@ import re
 
 HTML_HEADER = """<!DOCTYPE html>
 <html lang="en">
-<meta charset="utf-8">
 
 <head>
+    <meta charset="utf-8">
+    <title>__TITLE__</title>
     <style>
         body {
             width: 95%;
@@ -108,10 +112,10 @@ def get_inversion_range(midsv_sv_allele) -> list[tuple[int, int]]:
     prev_inversion = False
     inversion_start = -1
     for i, tag_sv in enumerate(midsv_sv_allele):
-        if tag_sv.islower() and prev_inversion is False:
+        if is_inversion_tag(tag_sv) and prev_inversion is False:
             inversion_start = i
             prev_inversion = True
-        elif not tag_sv.islower() and prev_inversion is True:
+        elif not is_inversion_tag(tag_sv) and prev_inversion is True:
             inversion_range.append((inversion_start, i - 1))
             inversion_start = -1
             prev_inversion = False
@@ -121,18 +125,6 @@ def get_inversion_range(midsv_sv_allele) -> list[tuple[int, int]]:
             inversion_range.append((inversion_start, i))
 
     return inversion_range
-
-
-def get_insertion_range(midsv_sv_allele) -> list[tuple[int, int]]:
-    insertion_range = []
-    idx = 0
-    for i, tag_sv in enumerate(midsv_sv_allele):
-        if tag_sv.startswith("+"):
-            insertion_start = i + idx
-            insertion_end = insertion_start + tag_sv.count("|") - 1
-            insertion_range.append((insertion_start, insertion_end))
-            idx += insertion_end
-    return insertion_range
 
 
 def add_sv_class(cons_midsv_tag, sv_range, class_name: str) -> list[str]:
@@ -164,11 +156,6 @@ def append_inversion_allele(midsv_sv_allele, cons_midsv_tag) -> list[str]:
     return add_sv_class(cons_midsv_tag, inversion_range, "Inv")
 
 
-def append_insertion_allele(midsv_sv_allele, cons_midsv_tag) -> list[str]:
-    insertion_range = get_insertion_range(midsv_sv_allele)
-    return add_sv_class(cons_midsv_tag, insertion_range, "Ins_Allele")
-
-
 def split_html_tags(highlight_sv_allele: list[str]) -> list[str]:
     """
     Splits a list of strings by HTML tags.
@@ -188,6 +175,7 @@ def split_html_tags(highlight_sv_allele: list[str]) -> list[str]:
 
 def _color_base_after_insertion(tag: str) -> str:
     """Color the reference base that follows an insertion, which can itself be deleted or substituted."""
+    tag = tag.upper()  # The base is lowercase when an inversion follows the insertion
     if tag.startswith("-"):
         return f"<span class='Del'>{tag[-1]}</span>"
     if tag.startswith("*"):
@@ -278,10 +266,10 @@ def to_html(
     midsv_sv_allele: list[str], cons_midsv_tag: list[str:], allele: str, is_sv_allele: bool, description: str = ""
 ) -> str:
     """Output HTML string showing a sequence with mutations colored"""
+    description = html.escape(description)
     description_str = f"<h1>{description}</h1>" if description else ""
-    if allele.startswith("insertion") and is_sv_allele:
-        highlight_sv_allele = append_insertion_allele(midsv_sv_allele, cons_midsv_tag)
-    elif allele.startswith("inversion") and is_sv_allele:
+    # Insertions do not need additional tags because they are annotated in the consensus (e.g. "+C|+C|=A")
+    if allele.startswith("inversion") and is_sv_allele:
         highlight_sv_allele = append_inversion_allele(midsv_sv_allele, cons_midsv_tag)
     else:
         highlight_sv_allele = cons_midsv_tag
@@ -293,7 +281,7 @@ def to_html(
 
     return "\n".join(
         [
-            HTML_HEADER,
+            HTML_HEADER.replace("__TITLE__", description or "DAJIN2"),
             description_str,
             HTML_LEGEND,
             html_parts_str,

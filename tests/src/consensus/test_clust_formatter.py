@@ -1,4 +1,4 @@
-from DAJIN2.core.consensus.clust_formatter import downsample_by_label
+from DAJIN2.core.consensus.clust_formatter import downsample_by_label, remove_minor_alleles
 
 
 def test_basic_downsample_by_label():
@@ -40,3 +40,14 @@ def test_downsample_by_label_with_empty_sample():
     sample = []
     subset = downsample_by_label(sample)
     assert len(subset) == 0
+
+
+def test_remove_minor_alleles_keeps_the_largest_allele_of_a_few_reads():
+    sample = [{"LABEL": label, "PERCENT": percent} for label, percent in [(1, 75), (1, 75), (1, 75), (2, 25)]]
+    result = remove_minor_alleles(sample)
+    assert [(c["LABEL"], c["PERCENT"]) for c in result] == [(1, 100)] * 3
+
+
+def test_remove_minor_alleles_removes_alleles_with_fewer_than_5_reads():
+    sample = [{"LABEL": 1, "PERCENT": 60} for _ in range(6)] + [{"LABEL": 2, "PERCENT": 40} for _ in range(4)]
+    assert {c["LABEL"] for c in remove_minor_alleles(sample)} == {1}

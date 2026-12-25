@@ -16,27 +16,11 @@ from src.DAJIN2.core.report import html_builder
         ([], []),  # Empty list
         (["=c"], [(0, 0)]),  # Single lowercase
         (["=A"], []),  # Single uppercase
+        (["=A", "+G|+G|=c", "=g", "=A"], [(1, 2)]),  # Insertion before the inversion
     ],
 )
 def test_get_inversion_range(midsv_sv_allele, expected):
     assert html_builder.get_inversion_range(midsv_sv_allele) == expected
-
-
-@pytest.mark.parametrize(
-    "midsv_sv_allele, expected",
-    [
-        (["=A", "+C|+C|=A", "=A"], [(1, 2)]),
-        (["=A", "+C|+C|=A", "=A", "+C|+C|+C|=A", "=A"], [(1, 2), (5, 7)]),
-        (["=A", "=T", "=G", "=C"], []),  # No insertion
-        (["+A|+T|+G|=A", "=C"], [(0, 2)]),  # Insertion at the start
-        (["=A", "+C|+C|=A", "+T|+G|=C"], [(1, 2), (4, 5)]),  # Multiple insertions
-        ([], []),  # Empty list
-        (["+A|=A"], [(0, 0)]),  # Single insertion
-        (["=A"], []),  # No insertion
-    ],
-)
-def test_get_insertion_range(midsv_sv_allele, expected):
-    assert html_builder.get_insertion_range(midsv_sv_allele) == expected
 
 
 @pytest.mark.parametrize(
@@ -77,36 +61,6 @@ def test_split_html_tags(highlight_sv_allele, expected):
 )
 def test_append_inversion_allele(midsv_sv_allele, midsv_consensus, expected):
     assert html_builder.append_inversion_allele(midsv_sv_allele, midsv_consensus) == expected
-
-
-@pytest.mark.parametrize(
-    "midsv_sv_allele, midsv_consensus, expected",
-    [
-        (
-            ["=A", "+C|+C|=A", "=A"],
-            ["=A", "=C", "=C", "=A", "=A"],
-            ["=A", "<span class='Ins_Allele'>=C", "=C</span>", "=A", "=A"],
-        ),
-        (
-            ["=A", "+C|+C|=A", "=A", "+C|+C|+C|=A", "=A"],
-            ["=A", "=C", "=C", "=A", "=A", "*CG", "-C", "=C", "=A", "=A"],
-            [
-                "=A",
-                "<span class='Ins_Allele'>=C",
-                "=C</span>",
-                "=A",
-                "=A",
-                "<span class='Ins_Allele'>*CG",
-                "-C",
-                "=C</span>",
-                "=A",
-                "=A",
-            ],
-        ),
-    ],
-)
-def test_append_insertion_allele(midsv_sv_allele, midsv_consensus, expected):
-    assert html_builder.append_insertion_allele(midsv_sv_allele, midsv_consensus) == expected
 
 
 ###############################################################################

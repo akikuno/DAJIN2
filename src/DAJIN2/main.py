@@ -98,7 +98,7 @@ def validate_headers_of_batch_file(headers: set[str], filepath: str) -> None:
         )
 
 
-def create_argument_dict(args: dict, genome_with_server_urls: dict[str, str], is_control: bool) -> dict[str, str]:
+def create_argument_dict(args: dict, server_urls: dict[str, str], is_control: bool) -> dict[str, str]:
     """Create a dictionary of arguments from the given headers and group."""
     args_update = deepcopy(args)
 
@@ -118,14 +118,14 @@ def create_argument_dict(args: dict, genome_with_server_urls: dict[str, str], is
         # Ensure genome_coordinate is set for consistency
         args_update["genome_coordinate"] = bed_file
     elif args_update.get("genome"):
-        args_update |= genome_with_server_urls
+        args_update |= server_urls
 
     return args_update
 
 
 def run_DAJIN2(
     groups: list[dict[str, str]],
-    genome_with_server_urls: dict[str, str],
+    server_urls: dict[str, str],
     is_control: bool = True,
     num_workers: int = 1,
     no_filter: bool = False,
@@ -133,7 +133,7 @@ def run_DAJIN2(
 ) -> None:
     contents = []
     for args in groups:
-        args = create_argument_dict(args, genome_with_server_urls, is_control)
+        args = create_argument_dict(args, server_urls, is_control)
         if args:  # Add args to contents only if it's not an empty dict
             args["no_filter"] = no_filter  # Add no_filter to each args dict
             contents.append(args)
@@ -169,7 +169,7 @@ def execute_batch_mode(arguments: dict[str]):
             raise ValueError(f"{path_batchfile} contains empty values in {empty_columns}: {record}")
 
     # Validate contents and fetch genome urls
-    genome_with_server_urls = {}
+    server_urls = {}
     records.sort(key=lambda x: x["name"])
     for name, groups in groupby(records, key=lambda x: x["name"]):
         groups = list(groups)
@@ -189,9 +189,8 @@ def execute_batch_mode(arguments: dict[str]):
                 input_validator.validate_file_existence(args["genome_coordinate"])
 
             # Validate genome and fetch urls
-            if args.get("genome") and args["genome"] not in genome_with_server_urls:
-                genome_with_server_urls["genome"] = args["genome"]
-                genome_with_server_urls |= input_validator.get_available_servers()
+            if args.get("genome") and not server_urls:
+                server_urls = input_validator.get_available_servers()
 
     # Run DAJIN2
     for name, groups in groupby(records, key=lambda x: x["name"]):
@@ -217,7 +216,7 @@ def execute_batch_mode(arguments: dict[str]):
         # Run DAJIN2
         run_DAJIN2(
             groups,
-            genome_with_server_urls,
+            server_urls,
             is_control=True,
             num_workers=arguments["threads"],
             no_filter=arguments["no_filter"],
@@ -225,7 +224,7 @@ def execute_batch_mode(arguments: dict[str]):
         )
         run_DAJIN2(
             groups,
-            genome_with_server_urls,
+            server_urls,
             is_control=False,
             num_workers=arguments["threads"],
             no_filter=arguments["no_filter"],

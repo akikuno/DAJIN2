@@ -218,6 +218,9 @@ def execute_sample(arguments: dict):
         ARGS.tempdir, ARGS.fasta_alleles, ARGS.sample_name, ARGS.no_filter
     )
 
+    if not classif_sample:
+        raise ValueError(f"{arguments['sample']} has no reads that can be aligned to the alleles.")
+
     fileio.save_pickle(classif_sample, Path(ARGS.tempdir, ARGS.sample_name, "classification", "classif_sample.pickle"))
 
     ########################################################################

@@ -18,6 +18,9 @@ def remove_minor_alleles(clust_sample: list[dict], no_filter: bool = False) -> l
         counts[c["LABEL"]] += 1
 
     minor_labels = {label for label, count in counts.items() if count < min_sample_size}
+    if len(minor_labels) == len(counts):
+        # Keep the largest allele so that a sample with a few reads is still reported
+        minor_labels.discard(max(counts, key=counts.get))
     clust_sample_removed = [c for c in clust_sample if c["LABEL"] not in minor_labels]
 
     # Make the remaining clusters account for 100%.

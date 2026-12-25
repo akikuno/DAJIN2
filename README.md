@@ -488,6 +488,7 @@ Use it as a reference when preparing figures for publications.
 ## 3. BAM and VCF
 
 The BAM and VCF directories contain BAM and VCF files classified by allele.  
+In VCF files, `SVLEN` is written only for `<INS>` and `<DEL>`. For the other records with explicit `REF` and `ALT`, the net change in length is the difference in length between `ALT` and `REF`. The length of `<INV>` is `END - POS`.  
 
 > [!NOTE]  
 > If `--bed` or `--genome` is not specified, reads are aligned to the control allele in the input FASTA file.

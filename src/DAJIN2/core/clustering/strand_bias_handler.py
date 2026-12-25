@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from pathlib import Path
 
+import numpy as np
 from sklearn.tree import DecisionTreeClassifier
 
 from DAJIN2.core.preprocess.error_correction.strand_bias_handler import is_strand_biased
@@ -111,7 +112,7 @@ def remove_biased_clusters(
     labels_corrected = labels
     while len(set(strand_biases.values())) > 1 and iteration_count < 1000:
         # Re-allocation of labels of biased clusters to unbiased clusters
-        scores = fileio.read_jsonl(path_score_sample)
+        scores = (np.array(score, dtype=np.float32) for score in fileio.read_jsonl(path_score_sample))
         train_data, train_labels, test_data = prepare_training_testing_sets(labels, scores, strand_biases)
         dtree = train_decision_tree(train_data, train_labels)
         labels_corrected = allocate_labels(labels, strand_biases, dtree, test_data)
