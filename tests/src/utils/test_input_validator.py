@@ -118,11 +118,8 @@ def noop_validate_exists(monkeypatch):
     ],
 )
 def test_validate_bed_file_valid_extensions(tmp_path, monkeypatch, noop_validate_exists, fname):
-    # The function only checks extension and calls validate_file_existence;
-    # it does not read file content. Path existence is simulated by the no-op.
     bed_path = tmp_path / fname
-    # Even though validate_file_existence is a no-op, create the file to be realistic
-    bed_path.write_text("# dummy\n", encoding="utf-8")
+    bed_path.write_text("chr1\t0\t4\tmm39\t1000\t+\n", encoding="utf-8")
 
     assert input_validator.validate_bed_file(str(bed_path)) is None
 
@@ -184,5 +181,109 @@ def test_validate_bed_file_wraps_other_exceptions(monkeypatch, tmp_path, exc_typ
 def test_validate_bed_file_accepts_double_suffix_recognition(tmp_path, monkeypatch, noop_validate_exists):
     # Ensure logic uses all suffixes (e.g., ".bed.gz") rather than only .suffix
     bed_path = tmp_path / "double.suffix.name.bed.gz"
-    bed_path.write_text("# dummy\n", encoding="utf-8")
+    bed_path.write_text("chr1\t0\t4\tmm39\t1000\t+\n", encoding="utf-8")
     assert input_validator.validate_bed_file(str(bed_path)) is None
+
+
+###########################################################
+# validate_name
+###########################################################
+
+
+@pytest.mark.parametrize("name", ["Results", "my sample", "v1.0", "解析1", "group/sample", "Results/", "a..b"])
+def test_validate_name_accepts_directories_inside_results(tmp_path, monkeypatch, name):
+    monkeypatch.chdir(tmp_path)
+    input_validator.validate_name(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "", " ", ".", "..", "../outside", "a/../../outside", "a/..", "/", "/tmp/outside", "a//b", ".tempdir",
+        ".gui_upload/a", " ..", "..\\outside", "a\\..\\..\\outside", "C:\\outside", "C:outside", "\\\\server\\share", "a\0b",
+    ],
+)  # fmt: skip
+def test_validate_name_rejects_directories_outside_results(tmp_path, monkeypatch, name):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="Invalid name"):
+        input_validator.validate_name(name)
+
+
+def test_validate_name_rejects_symbolic_link_to_outside(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "outside" / "data").mkdir(parents=True)
+    (tmp_path / "DAJIN_Results").mkdir()
+    (tmp_path / "DAJIN_Results" / "link").symlink_to(tmp_path / "outside")
+    for name in ("link", "link/data"):
+        with pytest.raises(ValueError, match="Invalid name"):
+            input_validator.validate_name(name)
+
+
+def test_validate_name_accepts_results_directory_on_another_disk(tmp_path, monkeypatch):
+    (tmp_path / "disk").mkdir()
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "DAJIN_Results").symlink_to(tmp_path / "disk")
+    monkeypatch.chdir(tmp_path / "work")
+    input_validator.validate_name("Results")
+
+
+@pytest.mark.parametrize("directory", ["", ".tempdir", ".gui_upload"])
+def test_validate_name_rejects_symbolic_links_in_all_output_directories(tmp_path, monkeypatch, directory):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "DAJIN_Results" / directory
+    (root / "other").mkdir(parents=True)
+    (tmp_path / "outside").mkdir()
+    (root / "group").symlink_to(tmp_path / "outside")
+    (root / "link").symlink_to(root / "other")
+    for name in ("group", "group/sample", "link", "link/sample"):
+        with pytest.raises(ValueError, match="Invalid name"):
+            input_validator.validate_name(name)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        {"Run", "Run/"},
+        {"Study", "study"},
+        {"a/b", "a\\b"},
+        {"\u304c", "\u304b\u3099"},
+        {"group", "group/sample"},
+        {"a", "A/b/c"},
+    ],
+)
+def test_overlapping_names_are_rejected(names):
+    with pytest.raises(ValueError, match="same output directory|is inside that of"):
+        input_validator.validate_names_do_not_overlap(names)
+
+
+def test_separate_names_are_accepted():
+    input_validator.validate_names_do_not_overlap({"group/sample1", "group/sample2", "group1", "sample1"})
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ["run1/barcode01", "run2/barcode01"],
+        ["run1/barcode01", "run2/barcode01/"],
+        ["samples/S1.A", "samples/S1.B"],
+        ["samples/a b", "samples/a-b"],
+        ["samples/WT", "controls/wt"],
+        ["samples/\u304c", "controls/\u304b\u3099"],
+    ],
+)
+def test_directories_with_the_same_name_are_rejected(paths):
+    with pytest.raises(ValueError, match="regarded as the same sample"):
+        input_validator.validate_directory_names_are_unique(paths)
+
+
+def test_directories_with_different_names_are_accepted():
+    paths = ["run1/barcode01", "run1/barcode01", "run1/barcode02", "control"]
+    input_validator.validate_directory_names_are_unique(paths)
+
+
+def test_sample_with_different_conditions_is_rejected():
+    record = {"sample": "s", "control": "c", "allele": "a", "name": "n", "genome": None}
+    input_validator.validate_samples_are_analyzed_once([record, record, record | {"sample": "s2"}])
+    for difference in ({"control": "c2"}, {"genome": "mm39"}):
+        with pytest.raises(ValueError, match="listed more than once"):
+            input_validator.validate_samples_are_analyzed_once([record, record | difference])

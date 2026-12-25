@@ -3,14 +3,18 @@ from __future__ import annotations
 import os
 import ssl
 import time
-from pathlib import Path
+import unicodedata
+from collections.abc import Iterable
+from pathlib import Path, PureWindowsPath
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 import mappy
 import pysam
 
-from DAJIN2.utils.bed_handler import BEDError
+from DAJIN2.utils import config
+from DAJIN2.utils.bed_handler import BEDError, bed_to_genome_coordinates
+from DAJIN2.utils.fastx_handler import extract_filename
 from DAJIN2.utils.fileio import read_fasta
 
 ########################################################################
@@ -24,6 +28,55 @@ def update_threads(threads: int) -> int:
     available_threads = os.cpu_count() - 1
     threads_updated = max(1, min(threads, available_threads))
     return threads_updated
+
+
+########################################################################
+# Check if the output directory is inside DAJIN_Results.
+########################################################################
+
+
+def split_name(name: str) -> list[str]:
+    """Split an output name into directory names. Backslashes are also separators for Windows."""
+    return name.replace("\\", "/").rstrip("/").split("/")
+
+
+def validate_name(name: str) -> None:
+    """Raise ValueError unless `name` is a directory inside DAJIN_Results.
+
+    An existing directory of the same name is deleted before the analysis,
+    so names such as "..", ".", and absolute paths must not be accepted.
+    """
+    message = (
+        f"Invalid name: {name!r}. The name is an output directory inside {config.DAJIN_RESULTS_DIR}, "
+        "so absolute paths, names starting with '.', and symbolic links are not accepted."
+    )
+    is_unsafe = any(not directory.strip() or directory.strip().startswith(".") for directory in split_name(name))
+    if is_unsafe or PureWindowsPath(name).drive or "\0" in name:
+        raise ValueError(message)
+
+    # The roots can be symbolic links (e.g. to another disk), but links below them can lead to other directories
+    for path_root in (config.DAJIN_RESULTS_DIR, config.TEMP_ROOT_DIR, config.GUI_UPLOAD_ROOT_DIR):
+        path_root = path_root.resolve()
+        if Path(path_root, name).resolve() != Path(path_root, name):
+            raise ValueError(message)
+
+
+def validate_names_do_not_overlap(names: set[str]) -> None:
+    """Raise ValueError if different names lead to the same directory or to a directory inside another one.
+
+    Upper and lower cases are not distinguished because they are the same directory on Windows and macOS.
+    """
+    directories = {}
+    for name in sorted(names):
+        key = tuple(unicodedata.normalize("NFC", directory).casefold() for directory in split_name(name))
+        if key in directories:
+            raise ValueError(f"The names {directories[key]!r} and {name!r} lead to the same output directory.")
+        directories[key] = name
+
+    for key, name in directories.items():
+        for i in range(1, len(key)):
+            if key[:i] in directories:
+                raise ValueError(f"The output directory of {name!r} is inside that of {directories[key[:i]]!r}.")
 
 
 ########################################################################
@@ -91,6 +144,35 @@ def validate_bam_content(path_bam: str) -> None:
         _ = pysam.AlignmentFile(path_bam, "rb", check_sq=False)
     except ValueError:
         raise ValueError(f"{path_bam} is not a proper BAM format")
+
+
+def validate_directory_names_are_unique(paths: Iterable[str]) -> None:
+    """Raise ValueError if different sample or control directories have the same name within an analysis.
+
+    The directory names identify the samples in the results and intermediate files,
+    so reads and results are mixed between directories such as "run1/barcode01" and "run2/barcode01".
+    """
+    directories = {}
+    for path in sorted(set(paths)):
+        name = unicodedata.normalize("NFC", extract_filename(path)).casefold()
+        if name in directories:
+            raise ValueError(
+                f"'{directories[name]}' and '{path}' are regarded as the same sample because the directory names "
+                "before the first dot are the same. Please rename one of the directories, "
+                "or use different names (-n/--name or the 'name' column) for them."
+            )
+        directories[name] = path
+
+
+def validate_samples_are_analyzed_once(records: list[dict[str, str]]) -> None:
+    """Raise ValueError if a sample is listed with different conditions, because the results are saved in the same place."""
+    conditions = {}
+    for record in records:
+        if conditions.setdefault(record["sample"], record) != record:
+            raise ValueError(
+                f"The sample '{record['sample']}' is listed more than once with different conditions "
+                f"for the same name: {record['name']}. Please use a unique name for each condition."
+            )
 
 
 def validate_files(SAMPLE: str, CONTROL: str, ALLELE: str) -> None:
@@ -226,7 +308,7 @@ def validate_bed_file(bed_path: str) -> None:
         if not any(file_suffixes.endswith(ext) for ext in valid_extensions):
             raise ValueError(f"BED file must have .bed or .bed.gz extension, got: {bed_path}")
 
-        return None
+        bed_to_genome_coordinates(bed_path)
 
     except BEDError as e:
         raise ValueError(f"Invalid BED file format: {e}")

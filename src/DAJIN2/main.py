@@ -19,7 +19,7 @@ from pathlib import Path
 
 from DAJIN2 import gui
 from DAJIN2.core import core
-from DAJIN2.utils import config, fileio, input_validator, multiprocess, report_generator
+from DAJIN2.utils import bed_handler, config, fileio, input_validator, multiprocess, report_generator
 
 try:
     DAJIN_VERSION = importlib.metadata.version("DAJIN2")
@@ -32,12 +32,27 @@ def generate_report(name: str, logger: logging.Logger) -> None:
     logger.info(f"\N{PARTY POPPER} Finished! Open {config.DAJIN_RESULTS_DIR}/{name} to see the report.")
 
 
+def remove_previous_results(name: str) -> None:
+    """Remove the output directories of the same name if they exist."""
+    input_validator.validate_name(name)
+    for path_directory in (Path(config.DAJIN_RESULTS_DIR, name), Path(config.TEMP_ROOT_DIR, name)):
+        if path_directory.exists():
+            shutil.rmtree(path_directory)
+
+
+def remove_temporary_directory(name: str) -> None:
+    input_validator.validate_name(name)
+    shutil.rmtree(Path(config.TEMP_ROOT_DIR, name))
+
+
 ################################################################################
 # Single mode
 ################################################################################
 
 
 def execute_single_mode(arguments: dict[str]):
+    input_validator.validate_name(arguments["name"])
+
     # Set logging to export log to stderr and file
     path_logfile = config.get_logfile()
     log_level = logging.DEBUG if arguments["debug"] else logging.INFO
@@ -46,14 +61,11 @@ def execute_single_mode(arguments: dict[str]):
     logger.info(f"\N{RUNNER} Start running DAJIN2 version {DAJIN_VERSION}")
     logger.info(f"\N{PERSONAL COMPUTER} {' '.join(sys.argv)}")
 
-    # Remove existing output directories if they exist
-    if Path("DAJIN_Results", arguments["name"]).exists():
-        shutil.rmtree(Path("DAJIN_Results", arguments["name"]))
-    if Path("DAJIN_Results", ".tempdir", arguments["name"]).exists():
-        shutil.rmtree(Path("DAJIN_Results", ".tempdir", arguments["name"]))
-
     # Validate input files
     input_validator.validate_files(arguments["sample"], arguments["control"], arguments["allele"])
+    if Path(arguments["sample"]).resolve() == Path(arguments["control"]).resolve():
+        raise ValueError(f"The sample and control must be different directories: {arguments['sample']}")
+    input_validator.validate_directory_names_are_unique([arguments["sample"], arguments["control"]])
 
     # Validate genome coordinates (BED file takes precedence over genome ID)
     if arguments["genome_coordinate"]:
@@ -63,6 +75,9 @@ def execute_single_mode(arguments: dict[str]):
         # Here, two processes are executed exceptionally: validating the server and obtaining valid server information.
         # The reason is that splitting these processes would require accessing the server twice, which would increase the server load.
         arguments |= input_validator.get_available_servers()
+
+    # Previous results are removed only after all the inputs are validated
+    remove_previous_results(arguments["name"])
 
     # Run DAJIN2
     core.execute_control(arguments)
@@ -74,7 +89,7 @@ def execute_single_mode(arguments: dict[str]):
 
     # Remove temporary files
     if not arguments["debug"]:
-        shutil.rmtree(Path("DAJIN_Results", ".tempdir", arguments["name"]))
+        remove_temporary_directory(arguments["name"])
 
 
 ################################################################################
@@ -138,10 +153,8 @@ def run_DAJIN2(
             args["no_filter"] = no_filter  # Add no_filter to each args dict
             contents.append(args)
 
-    # Return a list of unique dictionaries
-    contents_unique = [dict(item) for item in {frozenset(d.items()) for d in contents}]
-
-    contents_unique.sort(key=lambda x: x["sample"])
+    # Analyze each directory once, even if the notations of the other columns (e.g., BED file paths) are different
+    contents_unique = sorted({args["sample"]: args for args in contents}.values(), key=lambda x: x["sample"])
 
     if is_control:
         multiprocess.run(core.execute_control, contents_unique, num_workers, progress_queue=progress_queue)
@@ -167,6 +180,12 @@ def execute_batch_mode(arguments: dict[str]):
         empty_columns = [column for column in ("sample", "control", "allele", "name") if record[column] in (None, "")]
         if empty_columns:
             raise ValueError(f"{path_batchfile} contains empty values in {empty_columns}: {record}")
+        input_validator.validate_name(record["name"])
+        # Regard different notations of a path, such as "sample" and "./sample/", as the same directory.
+        # ".." is kept because removing it changes the destination of a path that includes symbolic links.
+        for column in ("sample", "control"):
+            record[column] = str(Path(record[column]))
+    input_validator.validate_names_do_not_overlap({record["name"] for record in records})
 
     # Validate contents and fetch genome urls
     server_urls = {}
@@ -180,17 +199,32 @@ def execute_batch_mode(arguments: dict[str]):
                 f"Duplicate allele found for the same name: {name}. Please use unique name for each allele."
             )
 
+        input_validator.validate_directory_names_are_unique(g[key] for g in groups for key in ("sample", "control"))
+        input_validator.validate_samples_are_analyzed_once(groups)
+
+        genome_coordinates = []
         for args in groups:
             # Validate contents in the batch file
             input_validator.validate_files(args["sample"], args["control"], args["allele"])
 
             # Validate BED file if provided
-            if args.get("genome_coordinate"):
-                input_validator.validate_file_existence(args["genome_coordinate"])
+            path_bed = args.get("genome_coordinate") or args.get("bed")
+            if path_bed:
+                input_validator.validate_file_existence(path_bed)
+                genome_coordinates.append(bed_handler.bed_to_genome_coordinates(path_bed))
+            else:
+                genome_coordinates.append(args.get("genome"))
 
             # Validate genome and fetch urls
             if args.get("genome") and not server_urls:
                 server_urls = input_validator.get_available_servers()
+
+        # The control and genome coordinates are shared by all the samples of the same name
+        if any(coordinates != genome_coordinates[0] for coordinates in genome_coordinates):
+            raise ValueError(
+                f"Different genome coordinates were found for the same name: {name}. "
+                "Please specify the same genome or BED file in all the rows of the same name, or use a unique name."
+            )
 
     # Run DAJIN2
     for name, groups in groupby(records, key=lambda x: x["name"]):
@@ -207,11 +241,7 @@ def execute_batch_mode(arguments: dict[str]):
         logger.info(f"\N{PERSONAL COMPUTER} {' '.join(sys.argv)}")
         logger.info(f"\N{LEFT-POINTING MAGNIFYING GLASS} Handling {name}")
 
-        # Remove existing output directories if they exist
-        if Path("DAJIN_Results", name).exists():
-            shutil.rmtree(Path("DAJIN_Results", name))
-        if Path("DAJIN_Results", ".tempdir", name).exists():
-            shutil.rmtree(Path("DAJIN_Results", ".tempdir", name))
+        remove_previous_results(name)
 
         # Run DAJIN2
         run_DAJIN2(
@@ -235,7 +265,7 @@ def execute_batch_mode(arguments: dict[str]):
         generate_report(name, logger)
         shutil.move(path_logfile, Path("DAJIN_Results", name))
         if not arguments["debug"]:
-            shutil.rmtree(Path("DAJIN_Results", ".tempdir", name))
+            remove_temporary_directory(name)
         os.environ.pop("DAJIN2_LOGFILE", None)
         os.environ.pop("DAJIN2_LOGLEVEL", None)
 
@@ -250,7 +280,13 @@ def execute():
     parser.add_argument("-s", "--sample", type=str, help="Path to a sample directory including FASTQ file")
     parser.add_argument("-c", "--control", type=str, help="Path to a control directory including FASTQ file")
     parser.add_argument("-a", "--allele", type=str, help="Path to a FASTA file")
-    parser.add_argument("-n", "--name", type=str, help="Output directory name", default="Results")
+    parser.add_argument(
+        "-n",
+        "--name",
+        type=str,
+        help="Output directory name inside DAJIN_Results. An existing directory of the same name is replaced",
+        default="Results",
+    )
     parser.add_argument(
         "-g", "--genome", type=str, default=None, help="Reference genome ID (e.g hg38, mm39) [default: '']"
     )

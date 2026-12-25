@@ -11,6 +11,7 @@ from sklearn.exceptions import ConvergenceWarning
 
 DAJIN_RESULTS_DIR = Path("DAJIN_Results")
 TEMP_ROOT_DIR = Path(DAJIN_RESULTS_DIR, ".tempdir")
+GUI_UPLOAD_ROOT_DIR = Path(DAJIN_RESULTS_DIR, ".gui_upload")
 
 
 @dataclass(frozen=True)
