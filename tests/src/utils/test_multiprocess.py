@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import tempfile
 from multiprocessing import Queue
@@ -90,14 +91,21 @@ def test_run_with_exception(caplog):
     assert "Sample error!" in caplog.text
 
 
-def test_run_with_multiple_exceptions(caplog):
-    arguments = [{"sample": "error1"}, {"sample": "error2"}]
-    multiprocess.run(sample_function, arguments, num_workers=2)
-    assert "Sample error!" in caplog.text
-    assert (
-        "An unexpected error occurred at error1" in caplog.text
-        or "An unexpected error occurred at error2" in caplog.text
-    )
+def test_run_reports_all_failed_samples(caplog):
+    arguments = [{"sample": "error1"}, {"sample": "error2"}, {"sample": "normal"}, {"sample": "error3"}]
+    assert multiprocess.run(sample_function, arguments, num_workers=2) == ["error1", "error2", "error3"]
+    for i in range(1, 4):
+        assert f"An unexpected error occurred at error{i}\nTraceback" in caplog.text
+
+
+def kill_itself(arg: dict) -> None:
+    os._exit(137 if arg["sample"] == "killed" else 0)
+
+
+def test_run_reports_processes_stopped_without_error_messages(caplog):
+    assert multiprocess.run(kill_itself, [{"sample": "killed"}, {"sample": "normal"}], num_workers=2) == ["killed"]
+    assert "An unexpected error occurred at killed" in caplog.text
+    assert "exit code 137" in caplog.text
 
 
 def write_value_to_file(args: dict) -> None:

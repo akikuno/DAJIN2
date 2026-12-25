@@ -114,14 +114,35 @@ def enqueue_progress_logs(log_queue: Queue[str] | None, progress_queue) -> None:
             break
 
 
-def run(function: Callable, arguments: list[dict], num_workers: int = 1, progress_queue=None) -> None:
-    """Run a function in parallel over a list of arguments."""
+def collect_error_messages(error_queue: Queue[str], timeout: float = 0) -> list[str]:
+    messages = []
+    while True:
+        try:
+            messages.append(error_queue.get(timeout=timeout) if timeout else error_queue.get_nowait())
+        except queue.Empty:
+            return messages
+
+
+def get_error_message(process, messages: list[str]) -> str:
+    """Return the message of a failed process. A process killed by the operating system does not leave any message."""
+    for message in messages:
+        if message.startswith(f"{process.name}\n"):
+            return message
+    return (
+        f"{process.name}\nThe process stopped with exit code {process.exitcode} without an error message. "
+        "A possible cause is a lack of memory. Please try again with fewer threads."
+    )
+
+
+def run(function: Callable, arguments: list[dict], num_workers: int = 1, progress_queue=None) -> list[str]:
+    """Run a function in parallel over a list of arguments, and return the `sample` of the failed ones."""
     logger = logging.getLogger(__name__)
 
     ctx = get_context("spawn")
     error_queue = ctx.Queue()
     log_queue = ctx.Queue() if progress_queue is not None else None
 
+    failed_samples = []
     arguments_chunked = generate_chunks(arguments, num_workers)
     for args in arguments_chunked:
         processes = [
@@ -136,15 +157,20 @@ def run(function: Callable, arguments: list[dict], num_workers: int = 1, progres
         for process in processes:
             process.start()
 
+        messages = []
         while any(process.is_alive() for process in processes):
             enqueue_progress_logs(log_queue, progress_queue)
+            messages += collect_error_messages(error_queue)
             for process in processes:
                 process.join(timeout=0.1)
 
         enqueue_progress_logs(log_queue, progress_queue)
 
-        for process in processes:
-            process.join()
-            if process.exitcode == 1:
-                logger.error(error_queue.get())
-                break
+        failures = [(process, arg) for process, arg in zip(processes, args) if process.exitcode != 0]
+        if failures:
+            messages += collect_error_messages(error_queue, timeout=1)
+        for process, arg in failures:
+            logger.error(get_error_message(process, messages))
+            failed_samples.append(arg["sample"])
+
+    return failed_samples
