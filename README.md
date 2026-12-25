@@ -489,6 +489,7 @@ Use it as a reference when preparing figures for publications.
 The following columns help to judge whether an allele, especially a minor one, really exists in the sample.  
 
 - **Percent of full-length reads**: the percentage of the reads that reach within 50 bases of both ends of the allele. In PCR amplicon sequencing, a much lower percentage than those of the other alleles suggests that the allele is derived from fragments of reads. This column is not informative for samples that are not amplified by PCR.  
+- **Percent of reads with other large mutations**: the percentage of the reads with a deletion, insertion, or inversion of 50 bases or more that the allele does not have. A much higher percentage than that of the control sample suggests that diverse mutations, each of which is too rare to be reported as an allele, are included in the allele, even if it is reported as `intact`. When the percentage is high in a deletion allele, the allele is a collection of similar deletions, and its sequence represents only a part of the reads.  
 - **Possible sequencing errors of**: a more abundant mutant allele (10 times or more) from which the allele differs by only one or two bases. Sequencing errors in the reads of the abundant allele can be reported as such an allele. True mutations can also be similar to each other, so please check the BAM files.  
 
 ### Detection limit

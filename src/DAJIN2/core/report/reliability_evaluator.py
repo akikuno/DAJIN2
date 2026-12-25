@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from itertools import groupby
 
 from rapidfuzz.distance import Levenshtein
 
@@ -14,6 +15,8 @@ Alleles are not removed by these indicators, because true minor alleles can be s
 MAX_UNREAD_BASES = 50
 MAX_DISTANCE = 2
 MAX_RATIO = 0.1
+MIN_LARGE_SV = 50
+MAX_SHIFT = 30
 
 
 def count_unread_bases(midsv_tags: list[str]) -> int:
@@ -36,6 +39,64 @@ def calc_percent_of_full_length_reads(result_sample: list[dict]) -> dict[int, fl
         counts[read["LABEL"]][0] += is_full_length(read["MIDSV"])
         counts[read["LABEL"]][1] += 1
     return {label: round(num_full / num_all * 100, 1) for label, (num_full, num_all) in counts.items()}
+
+
+def extract_large_svs(midsv_tags: list[str]) -> list[tuple[str, int, int]]:
+    """Extract deletions, inversions, and insertions of 50 bases or more as (type, start, end)."""
+
+    def get_type(tag: str) -> str:
+        if tag.startswith("-"):
+            return "deletion"
+        return "inversion" if midsv_handler.is_inversion_tag(tag) else ""
+
+    large_svs = []
+    start = 0
+    for sv_type, tags in groupby(midsv_tags, key=get_type):
+        end = start + len(list(tags))
+        if sv_type and end - start >= MIN_LARGE_SV:
+            large_svs.append((sv_type, start, end))
+        start = end
+    large_svs.extend(("insertion", i, i) for i, tag in enumerate(midsv_tags) if tag.count("|") >= MIN_LARGE_SV)
+    return large_svs
+
+
+def is_similar(large_sv: tuple[str, int, int], other: tuple[str, int, int]) -> bool:
+    """The start and end positions vary between reads because of sequencing errors."""
+    return large_sv[0] == other[0] and all(abs(x - y) <= MAX_SHIFT for x, y in zip(large_sv[1:], other[1:]))
+
+
+def count_reads_with_other_large_svs(large_svs_by_read: list[list[tuple[str, int, int]]]) -> int:
+    """Count reads with large mutations that are not shared by half or more of the reads of the allele."""
+    # A mutation shared by half of the reads is found in the first reads
+    candidates = {large_sv for large_svs in large_svs_by_read[:50] for large_sv in large_svs}
+    shared = [
+        candidate
+        for candidate in candidates
+        if sum(any(is_similar(large_sv, candidate) for large_sv in large_svs) for large_svs in large_svs_by_read)
+        >= len(large_svs_by_read) / 2
+    ]
+    return sum(
+        any(not any(is_similar(large_sv, other) for other in shared) for large_sv in large_svs)
+        for large_svs in large_svs_by_read
+    )
+
+
+def calc_percent_of_reads_with_other_large_svs(result_sample: list[dict]) -> dict[int, float]:
+    """
+    Calculate the percentage of reads with large deletions, insertions, or inversions that the allele does not have.
+
+    Diverse mutations, each of which is found in only a few reads, do not form alleles.
+    Their reads are included in the most similar allele, which can be reported as intact.
+    The reads are compared with each other, because their positions are on the sequence of the assigned allele,
+    whereas the annotations of the consensus sequences are on the control allele.
+    """
+    large_svs_by_label = defaultdict(list)
+    for read in result_sample:
+        large_svs_by_label[read["LABEL"]].append(extract_large_svs(read["MIDSV"].split(",")))
+    return {
+        label: round(count_reads_with_other_large_svs(large_svs) / len(large_svs) * 100, 1)
+        for label, large_svs in large_svs_by_label.items()
+    }
 
 
 def find_original_alleles(
@@ -70,6 +131,7 @@ def evaluate_reliability(result_sample: list[dict], cons_sequences: dict[str, st
     sequences = {label: cons_sequences[names[prefix]] for label, prefix in labels.items()}
     read_numbers = {read["LABEL"]: read["READNUM"] for read in result_sample}
     percents = calc_percent_of_full_length_reads(result_sample)
+    percents_other_svs = calc_percent_of_reads_with_other_large_svs(result_sample)
     labels_control = {
         label for label, prefix in labels.items() if names[prefix].split("|")[1:3] == ["control", "intact"]
     }
@@ -77,6 +139,7 @@ def evaluate_reliability(result_sample: list[dict], cons_sequences: dict[str, st
     return {
         prefix.capitalize(): {
             "Percent of full-length reads": percents[label],
+            "Percent of reads with other large mutations": percents_other_svs[label],
             "Possible sequencing errors of": ", ".join(
                 labels[original].capitalize() for original in original_alleles.get(label, [])
             ),

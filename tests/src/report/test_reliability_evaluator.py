@@ -44,3 +44,36 @@ def test_evaluate_reliability():
         "Allele03": 100.0,
         "Allele04": 75.0,
     }
+
+
+def _tags(deletion: tuple[int, int] = (0, 0), insertion: tuple[int, int] = (0, 0)) -> list[str]:
+    tags = ["=A"] * 400
+    start, size = deletion
+    tags[start : start + size] = ["-A"] * size
+    position, size = insertion
+    tags[position] = "+C|" * size + "=A"
+    return tags
+
+
+@pytest.mark.parametrize(
+    "read, major_reads, expected",
+    [
+        (_tags(), _tags(), 0.0),
+        (_tags(deletion=(100, 49)), _tags(), 0.0),
+        (_tags(deletion=(100, 50)), _tags(), 25.0),
+        (_tags(deletion=(100, 100)), _tags(deletion=(110, 100)), 0.0),  # The same deletion
+        (_tags(deletion=(100, 100)), _tags(deletion=(250, 100)), 25.0),
+        (_tags(insertion=(100, 50)), _tags(), 25.0),
+        (_tags(insertion=(100, 60)), _tags(insertion=(105, 60)), 0.0),
+        (_tags(), _tags(deletion=(100, 100)), 0.0),
+        (["=A"] * 100 + ["=a"] * 60 + ["=A"] * 240, _tags(), 25.0),
+    ],
+)
+def test_calc_percent_of_reads_with_other_large_svs(read, major_reads, expected):
+    result_sample = [{"LABEL": 1, "MIDSV": ",".join(tags)} for tags in (read, major_reads, major_reads, major_reads)]
+    assert reliability_evaluator.calc_percent_of_reads_with_other_large_svs(result_sample) == {1: expected}
+
+
+def test_calc_percent_of_reads_with_other_large_svs_when_all_mutations_are_diverse():
+    result_sample = [{"LABEL": 1, "MIDSV": ",".join(_tags(deletion=(i * 60, 60)))} for i in range(5)]
+    assert reliability_evaluator.calc_percent_of_reads_with_other_large_svs(result_sample) == {1: 100.0}

@@ -29,8 +29,9 @@
 
 ## 🌟 New Features
 
-- Add two columns to `read_summary.xlsx` to help judge whether a minor allele really exists. No allele is removed by these indicators.
+- Add three columns to `read_summary.xlsx` to help judge whether a minor allele really exists. No allele is removed by these indicators.
   - `Percent of full-length reads`: the percentage of the reads that reach within 50 bases of both ends of the allele.
+  - `Percent of reads with other large mutations`: the percentage of the reads with a deletion, insertion, or inversion of 50 bases or more that the allele does not have.
   - `Possible sequencing errors of`: a more abundant mutant allele from which the allele differs by only one or two bases.
 
 ## 🐛 Bug Fixes
