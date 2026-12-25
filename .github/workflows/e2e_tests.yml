@@ -3,6 +3,9 @@ name: Combined E2E tests for DAJIN2
 on:
     push:
 
+permissions:
+    contents: read
+
 jobs:
     get-python-version:
         runs-on: ubuntu-latest

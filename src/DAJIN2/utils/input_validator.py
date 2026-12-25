@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import ssl
 import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -124,15 +123,13 @@ def validate_files(SAMPLE: str, CONTROL: str, ALLELE: str) -> None:
 ########################################################################
 
 
-def fetch_html_without_verification(url: str, timeout: int = 10, retries: int = 5) -> str:
+def fetch_html(url: str, timeout: int = 10, retries: int = 5) -> str:
     """
     Fetch HTML with optional retries and clearer error messages.
     """
-    context = ssl._create_unverified_context()  # Create an SSL context that temporarily disables verification
-
     for attempt in range(1, retries + 1):
         try:
-            with urlopen(url, context=context, timeout=timeout) as response:
+            with urlopen(url, timeout=timeout) as response:
                 return response.read().decode("utf-8", "ignore")
         except (HTTPError, URLError, TimeoutError):
             if attempt < retries:
@@ -148,9 +145,7 @@ def format_url(key: str, url: str) -> str:
 
 def get_first_available_url(key: str, urls: list[str]) -> str | None:
     search_keys = {"gggenome": "hg38", "goldenpath": "bigZips"}
-    return next(
-        (url for url in urls if search_keys[key] in fetch_html_without_verification(format_url(key, url))), None
-    )
+    return next((url for url in urls if search_keys[key] in fetch_html(format_url(key, url))), None)
 
 
 def get_available_servers() -> dict[str, str]:
@@ -159,8 +154,8 @@ def get_available_servers() -> dict[str, str]:
             "https://gggenome.dbcls.jp/",
         ],
         "goldenpath": [
-            "https://hgdownload.cse.ucsc.edu/goldenPath",
             "https://hgdownload.soe.ucsc.edu/goldenPath",
+            "https://hgdownload.gi.ucsc.edu/goldenPath",
         ],
     }
 
@@ -168,12 +163,12 @@ def get_available_servers() -> dict[str, str]:
 
     error_messages = {
         "gggenome": """
-        GGGenome servers are currently down.
+        GGGenome servers are currently down, or their SSL certificates cannot be verified.
         To avoid accessing the site, please consider specifying the -b/--bed option.
         Ref: 'https://github.com/akikuno/DAJIN2#using-bed-files-for-genomic-coordinates'
         """,
         "goldenpath": """
-        All UCSC GoldenPath servers are currently down.
+        All UCSC GoldenPath servers are currently down, or their SSL certificates cannot be verified.
         To avoid accessing the site, please consider specifying the -b/--bed option.
         Ref: 'https://github.com/akikuno/DAJIN2#using-bed-files-for-genomic-coordinates'
         """,

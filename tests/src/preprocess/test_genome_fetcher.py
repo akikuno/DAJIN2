@@ -33,7 +33,7 @@ def test_fetch_seq_coordinates_multiple_regions(monkeypatch):
     gggenome_url = "https://gggenome.example"
     seq_subset = "GACCCTCTCTTGT"
 
-    # Case where fetch_bed_without_verification returns multiple regions
+    # Case where fetch_bed returns multiple regions
     def fake_fetch_bed(url):
         return [
             "track header",
@@ -41,7 +41,7 @@ def test_fetch_seq_coordinates_multiple_regions(monkeypatch):
             ["chr2", "200", "220", "name2", "0", "-"],
         ]
 
-    monkeypatch.setattr(genome_fetcher, "fetch_bed_without_verification", fake_fetch_bed)
+    monkeypatch.setattr(genome_fetcher, "fetch_bed", fake_fetch_bed)
 
     with pytest.raises(ValueError) as ei:
         genome_fetcher.fetch_seq_coordinates(genome, gggenome_url, seq_subset)
@@ -57,14 +57,14 @@ def test_fetch_seq_coordinates_no_items(monkeypatch):
     gggenome_url = "https://gggenome.example"
     seq_subset = "GACCCTCTCTTGTGACCCTCTCTTGTGACCCTCTCTTGTGACCCTCTCTTGTGACCCTCTCTTGTGACCCTCTCTTGT"
 
-    # Case where fetch_bed_without_verification returns "### No items found. ###"
+    # Case where fetch_bed returns "### No items found. ###"
     def fake_fetch_bed(url):
         return [
             "track header",
             "### No items found. ###",
         ]
 
-    monkeypatch.setattr(genome_fetcher, "fetch_bed_without_verification", fake_fetch_bed)
+    monkeypatch.setattr(genome_fetcher, "fetch_bed", fake_fetch_bed)
 
     with pytest.raises(ValueError) as ei:
         genome_fetcher.fetch_seq_coordinates(genome, gggenome_url, seq_subset)
