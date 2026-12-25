@@ -57,3 +57,28 @@ def test_optimize_labels_when_all_unique_reads_are_separated():
     labels = optimize_labels(csr_matrix(np.vstack([sample, control])), len(sample), len(control))
     assert len(labels) == len(sample)
     assert len(set(labels)) == len(unique_rows)
+
+
+def test_optimize_labels_continues_after_temporary_decrease_of_silhouette():
+    """Reads with an insertion (18) must be separated from reads without mutations (49)."""
+    unique_rows = np.array(
+        [
+            [0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 17.0, 0.0, 0.0],  # Insertion
+            [1.2, 0.0, 0.0, 0.0, 0.0],
+            [28.3, 27.1, 26.9, 27.1, 27.8],  # Deletion
+            [28.3, 1.2, 0.0, 0.0, 0.0],
+            [1.2, 0.0, 0.0, 27.1, 27.8],
+            [0.0, 0.0, 0.0, 0.7, 27.8],
+            [28.3, 27.1, 0.0, 0.0, 0.0],
+            [1.2, 0.0, 0.0, 0.7, 27.8],
+            [28.3, 1.2, 0.0, 0.7, 27.8],
+            [0.0, 0.0, 26.9, 27.1, 27.8],
+        ]
+    )
+    sample = np.repeat(unique_rows, [49, 18, 1, 26, 1, 1, 1, 1, 1, 1, 1], axis=0)
+    control = np.zeros((100, 5))
+    labels = optimize_labels(csr_matrix(np.vstack([sample, control])), len(sample), len(control))
+    labels_without_mutation, labels_insertion, labels_deletion = labels[:49], labels[49:67], labels[68:94]
+    assert len(set(labels_without_mutation)) == len(set(labels_insertion)) == len(set(labels_deletion)) == 1
+    assert len({labels_without_mutation[0], labels_insertion[0], labels_deletion[0]}) == 3

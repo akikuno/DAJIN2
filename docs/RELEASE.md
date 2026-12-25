@@ -44,6 +44,8 @@
 
 - Fix the analysis stopping with `Cannot take a larger sample than population` when the reads have only a few kinds of mutations.
 
+- Fix minor alleles that were merged into a more abundant allele, because the search for the number of clusters stopped too early (e.g. an allele with a 6-base insertion next to an allele with a 5-base deletion).
+
 - Do not describe unknown bases (`N`) inside an allele as mutations in VCF files.
 
 - Fix batch mode waiting forever, or finishing without an error, when a process is killed (e.g. due to insufficient memory).

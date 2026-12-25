@@ -13,6 +13,9 @@ from DAJIN2.utils import config, fileio
 
 config.set_warnings_ignore()
 
+MAX_FAILURES = 3  # The number of cluster numbers examined after the silhouette score decreased
+MIN_IMPROVEMENT_AFTER_FAILURE = 0.01
+
 
 ###############################################################################
 # Clustering
@@ -73,8 +76,15 @@ def calc_silhouette_score(X_unique: csr_matrix, row_indices: np.ndarray, labels:
 
 
 def optimize_labels(X: spmatrix, coverage_sample: int, coverage_control: int) -> list[int]:
+    """
+    Increase the number of clusters while the silhouette score improves.
+
+    The score can decrease temporarily when BisectingKMeans divides a large cluster before a small but distinct one,
+    so a few more numbers are examined. They are accepted only when the score evidently improves.
+    """
     labels_best = [1 for _ in range(coverage_sample)]
-    prev_silhouette_score = -1
+    best_silhouette_score = -1
+    num_failures = 0
     X_unique, row_indices = group_identical_rows(X)
 
     # BisectingKMeans can stop with an error when there are no more different reads to divide
@@ -86,17 +96,21 @@ def optimize_labels(X: spmatrix, coverage_sample: int, coverage_control: int) ->
         labels_sample = labels_all[:coverage_sample]
         labels_control = labels_all[coverage_sample:]
 
-        num_labels_control = count_number_of_clusters(labels_control, coverage_control)
-        if len(Counter(labels_sample)) > 1:
-            current_silhouette_score = calc_silhouette_score(X_unique, row_indices, labels_all)
-        else:
-            current_silhouette_score = -1
-
-        if prev_silhouette_score >= current_silhouette_score or num_labels_control > 1:
+        # The reads of the sample are not divided further when they differ from the control in the same way
+        if count_number_of_clusters(labels_control, coverage_control) > 1 or len(set(labels_sample)) == 1:
             break
 
-        labels_best = labels_sample
-        prev_silhouette_score = current_silhouette_score
+        current_silhouette_score = calc_silhouette_score(X_unique, row_indices, labels_all)
+        min_improvement = MIN_IMPROVEMENT_AFTER_FAILURE if num_failures else 0
+        if current_silhouette_score > best_silhouette_score + min_improvement:
+            labels_best = labels_sample
+            best_silhouette_score = current_silhouette_score
+            num_failures = 0
+            continue
+
+        num_failures += 1
+        if num_failures > MAX_FAILURES:
+            break
     return labels_best
 
 
