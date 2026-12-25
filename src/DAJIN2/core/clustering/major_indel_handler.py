@@ -29,6 +29,7 @@ MAX_LENGTH_OF_REGION = 100
 MAX_DISTANCE = 2
 MAX_RATIO_OF_ERRORS = 0.03
 MIN_LENGTH_OF_HOMOPOLYMER = 3
+MAX_RATIO_OF_OTHER_ERRORS = 0.1  # The other errors of the reads that have a mutation, relative to the length
 MIN_RATIO_OF_SUPPORTED_MUTATIONS = 0.05  # The sum of the reads that have the mutation and any other errors
 
 
@@ -103,13 +104,26 @@ def get_length_of_homopolymer(sequence: str, position: int, base: str) -> int:
     return end - start
 
 
-def extract_mutations(other: str, sequence: str) -> set[tuple[str, str, int, str, int]]:
-    """Return {(other, type, position on `other`, base, length of the homopolymer)} that change `other` to `sequence`."""
-    mutations = set()
-    for tag, position, position_sequence in Levenshtein.editops(other, sequence):
-        base = other[position] if tag == "delete" else sequence[position_sequence]
-        length = get_length_of_homopolymer(other, position, base) if tag == "delete" else 0
-        mutations.add((other, tag, position, base, length))
+def extract_mutations(other: str, sequence: str) -> dict[str, tuple[str, int]]:
+    """
+    Return {`other` with one of the differences: (base, length of the homopolymer from which the base is deleted)}.
+
+    Mutations are represented by the resulting sequences, because the same mutation can be aligned to different positions
+    (e.g. a deletion in a homopolymer). The sequences are aligned from both ends, so that the mutations do not depend on
+    the strand of the allele.
+    """
+    mutations = {}
+    for step in (1, -1):
+        original, mutated = other[::step], sequence[::step]
+        for tag, position, position_mutated in Levenshtein.editops(original, mutated):
+            if tag == "delete":
+                base = original[position]
+                length = get_length_of_homopolymer(original, position, base)
+                variant = original[:position] + original[position + 1 :]
+            else:
+                base, length = mutated[position_mutated], 0
+                variant = original[:position] + base + original[position + (tag == "replace") :]
+            mutations[variant[::step]] = (base, length)
     return mutations
 
 
@@ -120,31 +134,42 @@ def retain_supported_mutations(
     Exclude the sequences with a mutation that is too frequent to be an error.
 
     Reads of a minor allele can have different errors, so that each sequence is infrequent but they share a mutation.
+    A sequence has the mutation when it is closer to `other` with the mutation than to `other`.
     The reads are counted regardless of whether their sequences are replaced, because the sequence of the minor allele
     without other errors can be frequent enough not to be replaced.
     """
-    mutations = {}
-    num_reads = Counter()
+    retained = set()
     for other in set(replacements.values()):
-        for sequence, count in counts.items():
-            if sequence == other or Levenshtein.distance(other, sequence, score_cutoff=MAX_DISTANCE) > MAX_DISTANCE:
-                continue
-            mutations_sequence = extract_mutations(other, sequence)
-            num_reads.update(dict.fromkeys(mutations_sequence, count))
-            if replacements.get(sequence) == other:
-                mutations[sequence] = mutations_sequence
+        max_errors = max(MAX_DISTANCE, int(len(other) * MAX_RATIO_OF_OTHER_ERRORS))
+        distances = {sequence: Levenshtein.distance(other, sequence) for sequence in counts if sequence != other}
+        distances = {sequence: distance for sequence, distance in distances.items() if distance <= max_errors + 1}
+        replaced = [sequence for sequence in distances if replacements.get(sequence) == other]
+        mutations = {}
+        for sequence in replaced:
+            mutations |= extract_mutations(other, sequence)
 
-    supported = set()
-    for mutation, count in num_reads.items():
-        other, _, _, base, length = mutation
-        max_ratio = MIN_RATIO_OF_SUPPORTED_MUTATIONS
-        if length >= MIN_LENGTH_OF_HOMOPOLYMER:
-            max_ratio = max(max_ratio, estimate_loss_rate(loss_rates, base, length))
-        if count / counts[other] >= max_ratio and not (
-            length >= MIN_LENGTH_OF_HOMOPOLYMER and is_explained_by_errors(count, count + counts[other], max_ratio)
-        ):
-            supported.add(mutation)
-    return {sequence: other for sequence, other in replacements.items() if supported.isdisjoint(mutations[sequence])}
+        for variant, (base, length) in mutations.items():
+            supporting = {
+                sequence
+                for sequence, distance in distances.items()
+                if Levenshtein.distance(variant, sequence, score_cutoff=distance - 1) < distance
+            }
+            count = sum(counts[sequence] for sequence in supporting)
+            # The reads without the mutation are also counted with other errors, so that both numbers are comparable
+            num_others = counts[other] + sum(
+                counts[sequence]
+                for sequence, distance in distances.items()
+                if sequence not in supporting and distance <= max_errors
+            )
+            max_ratio = MIN_RATIO_OF_SUPPORTED_MUTATIONS
+            is_in_homopolymer = length >= MIN_LENGTH_OF_HOMOPOLYMER
+            if is_in_homopolymer:
+                max_ratio = max(max_ratio, estimate_loss_rate(loss_rates, base, length))
+            if count / num_others >= max_ratio and not (
+                is_in_homopolymer and is_explained_by_errors(count, count + num_others, max_ratio)
+            ):
+                retained |= supporting.intersection(replaced)
+    return {sequence: other for sequence, other in replacements.items() if sequence not in retained}
 
 
 def is_misread(sequence: str, other: str, counts: Counter, loss_rates: dict[tuple[str, int], list[float]]) -> bool:

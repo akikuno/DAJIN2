@@ -245,7 +245,7 @@ def select_sv_size(counts: dict[int, int]) -> int:
     Sizes vary between reads because of sequencing errors. When two or more sizes are equally frequent, the one closest
     to the median is used, so that the result does not depend on the order of reads.
     """
-    median = statistics.median_low(Counter(counts).elements())
+    median = statistics.median(Counter(counts).elements())
     return max(counts, key=lambda size: (counts[size], -abs(size - median), size))
 
 

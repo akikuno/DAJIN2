@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 
+import pytest
+
 from DAJIN2.core.clustering.major_indel_handler import (
     correct_errors_around_major_mutations,
     extract_regions,
@@ -171,3 +173,30 @@ def test_frequent_sequences_are_counted_as_reads_with_the_mutation():
     counts = Counter({major: 900, minor: 28} | dict.fromkeys(errors, 6))
     replacements = find_replacements(counts, "GACA", LOSS_RATES)
     assert major not in replacements.values()
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_deletions_in_a_homopolymer_are_the_same_mutation(step):
+    """The deleted base is aligned to different positions when the reads have another error next to the homopolymer."""
+    major = "CTTTCCCTACTGTGCATACT"
+    counts = {major: 180, "CTTTCCTACTGTGCATACT": 12, "CATTCCTACTGTGCATACT": 4, "CGTTCCTACTGTGCATACT": 4}
+    counts = Counter({sequence[::step]: count for sequence, count in counts.items()})
+    assert find_replacements(counts, "GACA", {("C", 3): [0.01] * 10}) == {}
+
+
+def test_reads_with_two_other_errors_are_counted_as_reads_with_the_mutation():
+    major, minor = "GACATCAGCTGATTCGCATGA", "GACATCAGCTTATTCGCATGA"
+    errors = [minor[:i] + "T" + minor[i + 1 :] for i in (0, 1, 2, 5, 6)]
+    errors_two = [error[:-1] + base for error in errors for base in "CG"]
+    counts = Counter({major: 900} | dict.fromkeys(errors, 4) | dict.fromkeys(errors_two, 4))
+    assert find_replacements(counts, "GACA", LOSS_RATES) == {}
+
+
+def test_reads_with_and_without_the_mutation_are_counted_with_other_errors():
+    """The ratio is overestimated when only the reads without the mutation must have no other errors."""
+    major, error = "GACATCAGCTGATTCGCATGA", "GACATCAGCTTATTCGCATGA"
+    positions = (0, 1, 2, 5, 6)
+    counts = Counter({major: 500, error: 14} | {error[:i] + "T" + error[i + 1 :]: 4 for i in positions})
+    counts |= Counter({major[:i] + "T" + major[i + 1 :]: 14 for i in (0, 2, 5, 6)})
+    counts |= Counter({major[:i] + "G" + major[i + 1 :]: 14 for i in range(1, 21) if major[i] != "G"})
+    assert find_replacements(counts, "GACA", LOSS_RATES) == dict.fromkeys(set(counts) - {major}, major)

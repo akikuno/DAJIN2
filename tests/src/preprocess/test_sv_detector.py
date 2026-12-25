@@ -133,7 +133,7 @@ def test_polish_sequence(draft, sequences, expected):
 
 @pytest.mark.parametrize(
     "sizes, expected",
-    [([60, 60, 90], 60), ([57, 61, 60, 90, 20], 60), ([58, 58, 62, 62], 58), ([100, 100, 60, 60, 98], 100)],
+    [([60, 60, 90], 60), ([57, 61, 60, 90, 20], 60), ([58, 58, 62, 62], 62), ([100, 100, 60, 60, 98], 100)],
 )
 def test_select_sv_size_does_not_depend_on_the_order_of_reads(sizes, expected):
     for values in (sizes, sizes[::-1], sorted(sizes)):

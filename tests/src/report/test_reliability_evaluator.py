@@ -298,3 +298,75 @@ def test_errors_in_a_shared_insertion_do_not_lower_the_percentage():
     sample = [insertion] * 60 + [error] * 30 + [minor] * 10
     percents = _calc_percents({1: insertion, 2: minor}, CONTROL, {1: 90, 2: 10}, sample, [CONTROL] * 9)
     assert percents[1] == (100.0, 0.0)
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_bases_inserted_at_the_ends_are_included(step):
+    control = ("AGATACTT" + CONTROL)[::step]
+    allele = ("CAGCTACTT" + CONTROL)[::step]
+    fasta_alleles = {"control": control, "designed": allele}
+    reads = [(_to_midsv(control, control), "control")] * 80 + [(_to_midsv(allele, allele), "designed")] * 20
+    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
+        {1: control, 2: allele}, fasta_alleles, {1: 80, 2: 20}, reads, [_to_midsv(control, control)] * 20
+    )
+    assert percents == {2: (20.0, 0.0)}
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_substitutions_next_to_a_shared_large_deletion(step):
+    base = "A" if CONTROL[189] != "A" else "C"
+    control = CONTROL[::step]
+    major = (CONTROL[:190] + CONTROL[270:])[::step]
+    minor = (CONTROL[:189] + base + CONTROL[270:])[::step]
+    substituted = (CONTROL[:189] + base + CONTROL[190:])[::step]
+    fasta_alleles = {"control": control, "major": major, "minor": minor}
+    reads = [(_to_midsv(major, major), "major")] * 80 + [(_to_midsv(minor, minor), "minor")] * 20
+    reads_control = [_to_midsv(control, control)] * 92 + [_to_midsv(substituted, control)] * 8
+    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
+        {1: major, 2: minor}, fasta_alleles, {1: 80, 2: 20}, reads, reads_control
+    )
+    assert percents == {1: (80.0, 0.0), 2: (20.0, 8.0)}
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_substitutions_next_to_a_shared_deletion_in_a_homopolymer(step):
+    control, major, minor, substituted = (
+        (CONTROL[:200] + bases + CONTROL[200:])[::step] for bases in ("CTAAAGCG", "CTAAGCG", "CTACGCG", "CTAACGCG")
+    )
+    percents = _calc_percents(
+        {1: major, 2: minor},
+        control,
+        {1: 80, 2: 20},
+        [major] * 80 + [minor] * 20,
+        [control] * 92 + [substituted] * 8,
+    )
+    assert percents[2] == (20.0, 8.0)
+
+
+@pytest.mark.parametrize("labels", [(1, 2), (2, 1)])
+def test_all_of_the_most_similar_alleles_are_used(labels):
+    control = CONTROL[:190] + "TGCCAG" + CONTROL[190:]
+    first, second, both = (CONTROL[:190] + bases + CONTROL[190:] for bases in ("GGCCAG", "TGCAAG", "GGCAAG"))
+    percents = _calc_percents(
+        {labels[0]: first, labels[1]: second, 3: both},
+        control,
+        {1: 90, 2: 90, 3: 20},
+        [first] * 90 + [second] * 90 + [both] * 20,
+        [control] * 92 + [second] * 8,
+    )
+    assert percents[3] == (10.0, 8.0)
+
+
+@pytest.mark.parametrize("position", [5, 60, 110])
+@pytest.mark.parametrize("num_control", [0, 100])
+def test_mutations_inside_a_shared_large_insertion(position, num_control):
+    """The control does not have the insertion, so that the percentage of the control is unknown."""
+    base = "A" if INSERTED[position] != "A" else "C"
+    mutated = INSERTED[:position] + base + INSERTED[position + 1 :]
+    major, minor = (CONTROL[:200] + bases + CONTROL[200:] for bases in (INSERTED, mutated))
+    sequences, read_numbers = {1: major, 2: minor}, {1: 80, 2: 20}
+    if num_control:
+        sequences[3], read_numbers[3] = CONTROL, num_control
+    sample = [major] * 80 + [minor] * 20 + [CONTROL] * num_control
+    percents = _calc_percents(sequences, CONTROL, read_numbers, sample, [CONTROL] * 9)
+    assert percents[2] == (20 / (100 + num_control) * 100, None)

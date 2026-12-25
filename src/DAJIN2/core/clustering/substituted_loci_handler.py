@@ -354,44 +354,42 @@ def restore_reversions(
     """
     Replace the bases misread as those of the control with the substitutions that most of the reads have.
 
+    Reads that have the original bases at a set of the substitutions are compared with the reads that differ from them
+    only at one of these loci. Thus, reads that lack two linked substitutions are not modified, because reads that lack
+    only one of them are too rare to produce the former by a single error.
     The rate of the errors varies between loci, so that twice the average rate is allowed.
-    Reads that lack two or more of the substitutions are not modified, because errors rarely occur at both of them.
-    `loci_corrected` have already been corrected together with other mutations, and are used only to count the lacks.
+    `loci_corrected` have already been corrected together with other mutations.
     The input reads are not modified.
     """
-    substitutions = {
-        locus: substitution
-        for locus, (substitution, ratio) in extract_major_substitutions(reads, mutation_loci).items()
-        if ratio > 0.5
-    }
-    if not substitutions:
-        return reads
-
+    substitutions = extract_major_substitutions(reads, mutation_loci)
     loci_by_read = []
-    num_substituted, num_original = Counter(), Counter()
     for read in reads:
         midsv_tags = read["MIDSV"].split(",")
-        loci = [i for i, substitution in substitutions.items() if midsv_tags[i] == f"={substitution[1]}"]
-        num_substituted.update(i for i, substitution in substitutions.items() if midsv_tags[i] == substitution)
-        num_original.update(loci)
-        loci_by_read.append(loci)
+        loci_by_read.append(
+            frozenset(i for i, (substitution, _) in substitutions.items() if midsv_tags[i] == f"={substitution[1]}")
+        )
 
-    reversions = set()
-    for i, substitution in substitutions.items():
+    counts = Counter(loci_by_read)
+    reversions = {}
+    for loci, num_original in counts.items():
+        candidates = [i for i in loci if substitutions[i][1] > 0.5 and i not in loci_corrected]
+        if not candidates:
+            continue
+        locus = max(candidates, key=lambda i: (counts[loci - {i}], i))
+        num_substituted = counts[loci - {locus}]
+        substitution = substitutions[locus][0]
         error_rate = error_rates.get(f"*{substitution[2]}{substitution[1]}", 0) * MIN_RATIO_TO_EXPECTED
-        num_reads = num_original[i] + num_substituted[i]
-        if (
-            i not in loci_corrected
-            and num_original[i]
-            and is_explained_by_errors(num_original[i], num_reads, error_rate)
+        if num_original < num_substituted and is_explained_by_errors(
+            num_original, num_original + num_substituted, error_rate
         ):
-            reversions.add(i)
+            reversions[loci] = locus
 
     restored = []
     for read, loci in zip(reads, loci_by_read):
-        if len(loci) == 1 and loci[0] in reversions:
+        if loci in reversions:
+            locus = reversions[loci]
             midsv_tags = read["MIDSV"].split(",")
-            midsv_tags[loci[0]] = substitutions[loci[0]]
+            midsv_tags[locus] = substitutions[locus][0]
             read = read | {"MIDSV": ",".join(midsv_tags)}
         restored.append(read)
     return restored

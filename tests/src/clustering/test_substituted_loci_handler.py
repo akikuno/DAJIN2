@@ -197,3 +197,19 @@ def test_errors_in_homopolymers_next_to_a_substitution_are_realigned(num_errors,
     loss_rates = {("A", 3): [0.06] * 10}
     realigned = realign_around_substitutions(reads, mutation_loci, count_control, sequence, loss_rates)
     assert realigned[-1]["MIDSV"] == ",".join(expected if is_realigned else misaligned)
+
+
+@pytest.mark.parametrize("num_both", [199, 201])
+def test_original_bases_are_compared_with_reads_that_differ_at_one_locus(num_both):
+    """A single error in the reads with only the first substitution produces the same sequence as the control."""
+    control, single, both = "=T,=A,=C", "*TG,=A,=C", "*TG,=A,*CA"
+    mutation_loci, error_rates = [{"*"}, set(), {"*"}], dict.fromkeys(("*GT", "*AC"), 0.02)
+
+    def restore(counts: dict[str, int]) -> Counter:
+        reads = [{"MIDSV": midsv} for midsv, count in counts.items() for _ in range(count)]
+        return Counter(read["MIDSV"] for read in restore_reversions(reads, mutation_loci, error_rates, set()))
+
+    # The result does not change suddenly when half of the reads have the second substitution
+    assert restore({single: 390 - num_both, both: num_both, control: 8}) == {single: 398 - num_both, both: num_both}
+    # The errors in 40 reads cannot explain 12 reads
+    assert restore({single: 40, both: 350, control: 12}) == {single: 40, both: 350, control: 12}

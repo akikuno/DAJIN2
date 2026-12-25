@@ -241,12 +241,33 @@ def extract_matches(sequence_control: str, sequence: str) -> list[tuple[int, int
     return sorted(matches)
 
 
+def extract_matches_from_both_ends(sequence_control: str, sequence: str) -> list[list[tuple[int, int, int]]]:
+    """
+    Return the matches of the two alignments, in which gaps are placed at the opposite ends of repeats.
+
+    They are used together so that the results do not depend on the strand of the alleles.
+    """
+    matches_reversed = [
+        (len(sequence_control) - start_control - n, len(sequence) - start - n, n)
+        for start_control, start, n in extract_matches(sequence_control[::-1], sequence[::-1])
+    ]
+    return [extract_matches(sequence_control, sequence), sorted(matches_reversed)]
+
+
 def convert_range(blocks: list[tuple[int, int, int]], window: tuple[int, int]) -> slice:
-    """Convert the range on the control allele to that on the allele. It is extended to the nearest matches."""
+    """
+    Convert the range on the control allele to that on the allele. It is extended to the nearest matches.
+
+    The bases inserted at the ends of the allele are included when the range reaches the ends of the control allele.
+    """
     first, last = window
+    length_control = max((start_control + n for start_control, _, n in blocks), default=0)
     starts = [start + min(first - start_control, n) for start_control, start, n in blocks if start_control <= first]
     ends = [start + max(last - start_control, 0) for start_control, start, n in blocks if start_control + n >= last]
-    return slice(max(starts, default=0), min(ends, default=None))
+    return slice(
+        max(starts, default=0) if first > 0 else 0,
+        min(ends, default=None) if last < length_control else None,
+    )
 
 
 def extract_corresponding_sequence(
@@ -302,29 +323,66 @@ def apply_mutations(sequence_control: str, window: tuple[int, int], mutations: l
     return sequence + sequence_control[position:last]
 
 
+def extract_control_sequences_with_unshared_mutations(
+    sequence_control: str, window: tuple[int, int], sequence: str, other: str
+) -> set[str]:
+    """Return the sequences of the control allele that have only the mutations that the other allele does not have."""
+    return {
+        apply_mutations(sequence_control, window, extract_unshared_mutations(sequence, other, blocks))
+        for blocks in extract_matches_from_both_ends(sequence_control, other)
+    }
+
+
 def extract_sequences_of_other_allele(
     sequence: str,
     blocks: list[tuple[int, int, int]],
     windows: tuple[tuple[int, int], tuple[int, int]],
     sequence_control: str,
+    specific_sequences: list[tuple[str, str, tuple[int, int], tuple[int, int]]],
 ) -> set[str]:
     """
     Return short sequences that show that a read is derived from the other allele at the locus.
 
-    `windows` are the range of the short sequence and that of the whole mutation. The latter is used when the ends of the
-    former are mutated in the other allele.
-    Both ends of a long insertion are used, because long sequences always contain sequencing errors.
+    `windows` are the range of the short sequence and that of the whole mutation. The mutations of the other allele in the
+    latter (`specific_sequences`) are used when the ends of the former are mutated in the other allele, or when it has a
+    long insertion, because long sequences always contain sequencing errors.
     """
-    candidates = (extract_corresponding_sequence(sequence, blocks, window) for window in windows)
-    corresponding = next((candidate for candidate in candidates if candidate), None)
-    if corresponding is None:
-        return set()
-    length = windows[0][1] - windows[0][0]
-    if len(corresponding) > length + MAX_WINDOW:
-        sequences = {corresponding[:length], corresponding[-length:]}
-    else:
+    window, whole = windows
+    corresponding = extract_corresponding_sequence(sequence, blocks, window)
+    if corresponding and len(corresponding) <= window[1] - window[0] + MAX_WINDOW:
         sequences = {corresponding}
-    return {seq for seq in sequences if seq not in sequence_control}
+    else:
+        sequences = {
+            mutated for mutated, _, (start, end), _ in specific_sequences if whole[0] <= start and end <= whole[1]
+        }
+    return {seq for seq in sequences if seq not in sequence_control[slice(*whole)]}
+
+
+def extract_mutations_inside_shared_insertions(
+    sequence_control: str, sequence: str, other: str
+) -> list[tuple[str, str, tuple[int, int]]]:
+    """
+    Extract short sequences around the mutations that the other allele does not have at the same insertion.
+
+    Each item is (sequence of the allele, that of the other allele, range of the insertion on the control allele).
+    """
+    regions = extract_mutated_regions(sequence_control, sequence)
+    regions_other = extract_mutated_regions(other, sequence)
+    mutations = []
+    for start_other, end_other, start, end in regions_other:
+        region = next((r for r in regions if r[3] - r[2] > MAX_WINDOW and r[2] <= start and end <= r[3]), None)
+        if region is None or max(end_other - start_other, end - start) > MAX_WINDOW:
+            continue
+        for flank in range(MIN_FLANK, MAX_FLANK + 1):
+            mutated = sequence[max(0, start - flank) : end + flank]
+            original = other[max(0, start_other - flank) : end_other + flank]
+            if mutated not in other and original not in sequence:
+                if mutated not in sequence_control and "N" not in mutated:
+                    margin = MIN_FLANK + MARGIN
+                    whole = max(0, region[0] - margin), min(len(sequence_control), region[1] + margin)
+                    mutations.append((mutated, original, whole))
+                break
+    return mutations
 
 
 def count_reads_with_sequences(
@@ -371,7 +429,7 @@ def calc_percents_of_reads_with_mutation(
     read_numbers: dict[int, int],
     reads_sample: Iterable[tuple[str, str]],
     midsvs_control: Iterable[str],
-) -> dict[int, tuple[float, float]]:
+) -> dict[int, tuple[float, float | None]]:
     """
     Calculate the percentages of the reads of the sample and the control that have the mutation of each allele.
 
@@ -381,39 +439,61 @@ def calc_percents_of_reads_with_mutation(
     The percentages are compared directly rather than by P values, because differences in the error rate between
     the sample and the control are statistically significant when there are many reads.
     When a mutation is next to one shared with a more abundant allele, no control reads have both of them. The control reads
-    that have only the former are therefore counted as those with the mutation.
+    that have only the former are therefore counted as those with the mutation. When two or more abundant alleles are the
+    most similar, the mutations that any of them does not have are used.
+    When all the mutations are shared but the bases inside a large insertion are different, the latter are used. The control
+    does not have the insertion, so that the percentage of the control is None.
     `reads_sample` are (MIDSV, allele to which the read is aligned), and the control reads are aligned to the control.
     """
     sequence_control = fasta_alleles["control"]
     blocks = {label: extract_matches(sequence_control, sequence) for label, sequence in sequences.items()}
+    specific_sequences = {
+        label: extract_specific_sequences(sequence_control, sequence) for label, sequence in sequences.items()
+    }
     loci = {}
     loci_by_label = {}
+    loci_inside_insertions = set()
     alternatives = defaultdict(set)
     for label, sequence in sequences.items():
         loci_all, loci_unshared = [], []
-        abundant = [other for other in sequences if read_numbers[other] > read_numbers[label]]
-        unshared_mutations = []
-        if abundant:
-            nearest = min(abundant, key=lambda x: (Levenshtein.distance(sequence, sequences[x]), -read_numbers[x], x))
-            unshared_mutations = extract_unshared_mutations(sequence, sequences[nearest], blocks[nearest])
-        for mutated, original, window, whole in extract_specific_sequences(sequence_control, sequence):
+        others = [other for other in sequences if other != label]
+        abundant = [other for other in others if read_numbers[other] > read_numbers[label]]
+        distances = {other: Levenshtein.distance(sequence, sequences[other]) for other in abundant}
+        nearest = [other for other in abundant if distances[other] == min(distances.values())]
+        for mutated, original, window, whole in specific_sequences[label]:
             locus = (mutated, original, whole)
-            others = [other for other in sequences if other != label]
             loci_all.append(locus)
             loci.setdefault(locus, set())
-            alternative = apply_mutations(sequence_control, window, unshared_mutations)
-            if alternative not in sequence_control[slice(*whole)] and original not in alternative:
-                alternatives[locus].add(alternative)
+            for other in nearest:
+                alternatives[locus] |= {
+                    seq
+                    for seq in extract_control_sequences_with_unshared_mutations(
+                        sequence_control, window, sequence, sequences[other]
+                    )
+                    if seq not in sequence_control[slice(*whole)] and original not in seq
+                }
             if not any(mutated in sequences[other][convert_range(blocks[other], whole)] for other in abundant):
                 loci_unshared.append(locus)
             # A part of a shared mutation does not indicate that the read is derived from the other allele
             sequence_local = sequence[convert_range(blocks[label], whole)]
             for other in others:
                 sequences_other = extract_sequences_of_other_allele(
-                    sequences[other], blocks[other], (window, whole), sequence_control[slice(*whole)]
+                    sequences[other], blocks[other], (window, whole), sequence_control, specific_sequences[other]
                 )
                 loci[locus] |= {seq for seq in sequences_other if seq not in sequence_local}
-        loci_by_label[label] = loci_unshared or loci_all
+
+        loci_inside = []
+        if loci_all and not loci_unshared:
+            for other in nearest:
+                loci_inside += extract_mutations_inside_shared_insertions(sequence_control, sequence, sequences[other])
+        for locus in loci_inside:
+            _, _, whole = locus
+            loci_overlapped = [x for x in loci_all if whole[0] < x[2][1] and x[2][0] < whole[1]]
+            loci.setdefault(locus, set()).update(
+                *(loci[x] for x in loci_overlapped), (original for _, original, _ in loci_overlapped)
+            )
+            loci_inside_insertions.add(locus)
+        loci_by_label[label] = loci_unshared or loci_inside or loci_all
     if not loci:
         return {}
     blocks_by_allele = {
@@ -433,12 +513,17 @@ def calc_percents_of_reads_with_mutation(
         candidates = [
             (calc_percent(counts_control[locus]), calc_percent(counts_sample[locus]))
             for locus in loci_label
-            if sum(counts_control[locus])
+            if sum(counts_control[locus]) and locus not in loci_inside_insertions
+        ]
+        candidates_inside = [
+            calc_percent(counts_sample[locus]) for locus in loci_label if locus in loci_inside_insertions
         ]
         if candidates:
             # When the percentages of the control are the same, the mutation less frequent in the sample is used
             percent_control, percent_sample = min(candidates, key=lambda x: (-x[0], x[1]))
             percents[label] = (percent_sample, percent_control)
+        elif candidates_inside:
+            percents[label] = (min(candidates_inside), None)
     return percents
 
 
