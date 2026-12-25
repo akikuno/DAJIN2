@@ -8,6 +8,29 @@ from scipy.stats import fisher_exact
 from DAJIN2.utils import fileio
 
 
+def is_strand_biased(strand_counts: dict[str, int], strand_counts_overall: dict[str, int]) -> bool:
+    """
+    Determine whether reads (e.g. those with a mutation) are skewed to one strand relative to the overall reads.
+
+    The skew must be evaluated against the overall strand ratio. When the library itself is almost
+    single-stranded, every subset of reads is close to 0% or 100% plus strand, and with many reads
+    even a negligible difference from the overall ratio becomes statistically significant.
+    """
+    plus_ratio = strand_counts["+"] / (strand_counts["+"] + strand_counts["-"])
+    plus_ratio_overall = strand_counts_overall["+"] / (strand_counts_overall["+"] + strand_counts_overall["-"])
+
+    is_skewed = not 0.2 < plus_ratio < 0.8
+    is_different_from_overall = abs(plus_ratio - plus_ratio_overall) > 0.1
+    if not (is_skewed and is_different_from_overall):
+        return False
+
+    table = [
+        [strand_counts["+"], strand_counts["-"]],
+        [strand_counts_overall["+"], strand_counts_overall["-"]],
+    ]
+    return bool(fisher_exact(table, alternative="two-sided").pvalue < 0.01)
+
+
 def convert_nested_defaultdict_to_dict(d: dict | defaultdict) -> dict:
     """Convert nested defaultdict to a regular dict."""
     if isinstance(d, (defaultdict, dict)):
@@ -38,7 +61,7 @@ def extract_sequence_errors_in_strand_biased_loci(
 ) -> dict[str, set[int]]:
     coverage = fileio.count_newlines(path_midsv_sample)
     num_strand_plus = sum(True for m in fileio.read_jsonl(path_midsv_sample) if m["STRAND"] == "+")
-    num_strand_minus = coverage - num_strand_plus
+    strand_counts_overall = {"+": num_strand_plus, "-": coverage - num_strand_plus}
 
     count_strandness = count_strandless_of_indels(path_midsv_sample, anomal_loci_transposed)
 
@@ -47,14 +70,7 @@ def extract_sequence_errors_in_strand_biased_loci(
     bias_in_strandness = {"+": set(), "-": set(), "*": set()}
     for i, d in count_strandness.items():
         for mut, strandness in d.items():
-            # numerical bias detection
-            plus_ratio = strandness["+"] / (strandness["+"] + strandness["-"])
-            is_biased_ratio = False if 0.2 < plus_ratio < 0.8 else True
-            # statistical bias detection
-            table = [[strandness["+"], strandness["-"]], [num_strand_plus, num_strand_minus]]
-            res = fisher_exact(table, alternative="two-sided")
-
-            if is_biased_ratio and res.pvalue < 0.01:
+            if is_strand_biased(strandness, strand_counts_overall):
                 bias_in_strandness[mut].add(i)
 
     return bias_in_strandness

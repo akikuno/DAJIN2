@@ -18,6 +18,7 @@ INFO_FIELD_PRIORITY = ("SVTYPE", "TYPE", "SVLEN", "SEQ", "QNAME")
 MAPPY_PRESET = "map-ont"
 INSERTION_RIGHT_ANCHOR_POS_INFO = "_INSERTION_RIGHT_ANCHOR_POS"
 INSERTION_RIGHT_ANCHOR_REF_INFO = "_INSERTION_RIGHT_ANCHOR_REF"
+SYMBOLIC_RIGHT_ANCHOR_REF_INFO = "_SYMBOLIC_RIGHT_ANCHOR_REF"
 
 
 def _build_vcf_record(
@@ -136,6 +137,7 @@ def _build_inversion_record(
         "SVLEN": len(inversion_bases),
         "SEQ": reference_sequence,
         "QNAME": allele_record_id,
+        "END": start_position + len(inversion_bases) - 1,
     }
     return _build_vcf_record(
         chromosome_name,
@@ -164,6 +166,7 @@ def _build_unknown_run_record(
         "SVLEN": -run_length,
         "SEQ": reference_sequence,
         "QNAME": allele_record_id,
+        "END": start_position + run_length - 1,
     }
     return _build_vcf_record(
         chromosome_name,
@@ -196,6 +199,25 @@ def _build_insertion_alt(reference_base: str, inserted_sequence: str, large_sv_t
     return reference_base + inserted_sequence
 
 
+def _anchor_symbolic_records(records: list[dict[str, object]], reference_bases: list[str], start_offset: int) -> None:
+    """
+    Anchor <DEL> and <INV> records to the base preceding the event, as the VCF specification requires.
+
+    The base following the event is also stored because it becomes the preceding base on the opposite strand.
+    """
+
+    def get_base(position: int) -> str:
+        index = position - start_offset - 1
+        return reference_bases[index] if 0 <= index < len(reference_bases) else "N"
+
+    for record in records:
+        if record["ALT"] not in {"<DEL>", "<INV>"}:
+            continue
+        record["POS"] -= 1
+        record["REF"] = get_base(record["POS"])
+        record["INFO"][SYMBOLIC_RIGHT_ANCHOR_REF_INFO] = get_base(record["INFO"]["END"] + 1)
+
+
 def _midsv_to_vcf_records(
     midsv_tags: list[str],
     chrom: str,
@@ -204,6 +226,7 @@ def _midsv_to_vcf_records(
     large_sv_threshold: int,
 ) -> list[dict[str, object]]:
     """Convert MIDSV tokens into local-coordinate VCF records."""
+    midsv_tags = list(midsv_tags)
     records: list[dict[str, object]] = []
     local_position = start_offset + 1
     left_anchor_base: str | None = None
@@ -230,7 +253,11 @@ def _midsv_to_vcf_records(
             unknown_run_length,
             allele_id,
         )
-        if unknown_run_record is not None:
+        # Unknown bases at either end were simply not sequenced, which is not evidence of a deletion.
+        is_unsequenced_end = unknown_run_start_position == start_offset + 1 or local_position > start_offset + len(
+            midsv_tags
+        )
+        if unknown_run_record is not None and not is_unsequenced_end:
             records.append(unknown_run_record)
         unknown_run_start_position = None
         unknown_run_length = 0
@@ -370,6 +397,10 @@ def _midsv_to_vcf_records(
                     )
                 )
             left_anchor_base = anchor_reference_base
+            # Leave the deleted anchor to the deletion branch so that it is merged with the following deletions.
+            if anchor_operation == "-":
+                midsv_tags[token_index] = f"-{anchor_reference_base}"
+                continue
             local_position += 1
             token_index += 1
             continue
@@ -383,6 +414,8 @@ def _midsv_to_vcf_records(
     # Flush buffered multi-token events that reach the end of the sequence.
     flush_inversion_record()
     flush_unknown_run_record()
+
+    _anchor_symbolic_records(records, [_reference_base(tag) for tag in midsv_tags], start_offset)
     return records
 
 
@@ -498,16 +531,17 @@ def _convert_record_on_negative_strand(
         converted_record.update({"POS": genomic_position, "REF": reference_base, "ALT": alternate_bases})
         return converted_record
 
-    if variant_kind == "DEL":
-        genomic_position = region_end - local_end_position + 1
-        genomic_end_position = region_end - local_position + 1
-        deleted_sequence = _revcomp_variant_sequence(sequence_in_info)
-        reference_base = (
-            deleted_sequence[0] if deleted_sequence else _revcomp_variant_sequence(str(record["REF"])) or "N"
+    if variant_kind in {"DEL", "INV"}:
+        # The base following the event on the minus strand precedes it on the plus strand.
+        right_anchor_base = str(info_fields.get(SYMBOLIC_RIGHT_ANCHOR_REF_INFO, "N"))
+        info_fields["SEQ"] = _revcomp_variant_sequence(sequence_in_info)
+        info_fields["END"] = region_end - local_position
+        converted_record.update(
+            {
+                "POS": region_end - local_end_position,
+                "REF": _revcomp_variant_sequence(right_anchor_base) or "N",
+            }
         )
-        info_fields["SEQ"] = deleted_sequence
-        info_fields["END"] = genomic_end_position
-        converted_record.update({"POS": genomic_position, "REF": reference_base, "ALT": "<DEL>"})
         return converted_record
 
     if variant_kind == "SUB":
@@ -517,22 +551,6 @@ def _convert_record_on_negative_strand(
                 "POS": genomic_position,
                 "REF": _revcomp_variant_sequence(str(record["REF"])) or "N",
                 "ALT": _revcomp_variant_sequence(str(record["ALT"])) or "N",
-            }
-        )
-        return converted_record
-
-    if variant_kind == "INV":
-        inverted_sequence = _revcomp_variant_sequence(sequence_in_info)
-        genomic_position = region_end - local_end_position + 1
-        info_fields["SEQ"] = inverted_sequence
-        info_fields["END"] = region_end - local_position + 1
-        converted_record.update(
-            {
-                "POS": genomic_position,
-                "REF": inverted_sequence[0]
-                if inverted_sequence
-                else _revcomp_variant_sequence(str(record["REF"])) or "N",
-                "ALT": "<INV>",
             }
         )
         return converted_record
@@ -596,7 +614,7 @@ def _ensure_deletion_end(record: dict[str, object]) -> None:
     except (TypeError, ValueError):
         return
 
-    info_fields["END"] = int(record["POS"]) + deletion_length - 1
+    info_fields["END"] = int(record["POS"]) + deletion_length
 
 
 def _write_vcf(path_output: Path, records: list[dict[str, object]]) -> None:
@@ -627,6 +645,16 @@ def _write_vcf(path_output: Path, records: list[dict[str, object]]) -> None:
             )
 
 
+def _is_inversion_in_control_coordinates(midsv_tags: list[str], control_sequence: str) -> bool:
+    """Return whether the tags annotate an inversion and correspond one-to-one to the control bases."""
+    return len(midsv_tags) == len(control_sequence) and any(_is_inversion_token(tag) for tag in midsv_tags)
+
+
+def _restore_control_bases_in_inversion(midsv_tags: list[str], control_sequence: str) -> list[str]:
+    """Replace inverted bases, which are described on the inversion allele, with those of the control."""
+    return [f"={base.lower()}" if _is_inversion_token(tag) else tag for tag, base in zip(midsv_tags, control_sequence)]
+
+
 def _resolve_vcf_midsv_tags(
     consensus_key: str,
     consensus_midsv_tags: list[str],
@@ -634,6 +662,9 @@ def _resolve_vcf_midsv_tags(
 ) -> list[str]:
     """Choose the MIDSV tokens that should be used for VCF export."""
     allele_name = _extract_allele_name(consensus_key)
+    if control_sequence and _is_inversion_in_control_coordinates(consensus_midsv_tags, control_sequence):
+        return _restore_control_bases_in_inversion(consensus_midsv_tags, control_sequence)
+
     if not _should_align_to_control(allele_name) or not control_sequence:
         return consensus_midsv_tags
 

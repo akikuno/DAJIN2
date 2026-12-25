@@ -121,3 +121,12 @@ def test_count_newlines_single_line_no_newline(tmp_path):
 def test_count_newlines_multiple_lines(tmp_path):
     file_path = create_temp_file(tmp_path, "multiple_lines.txt", b"Hello, world!\nHow are you?\nI am good.\n")
     assert fileio.count_newlines(file_path) == 3
+
+
+def test_load_batchfile_keeps_records_with_empty_optional_columns(tmp_path):
+    path_batch = tmp_path / "batch.csv"
+    path_batch.write_text("sample,control,allele,name,genome\ns1,c,a,n1,mm39\ns2,c,a,n2,\n,,,,\n")
+
+    records = fileio.load_batchfile(str(path_batch))
+
+    assert [(record["sample"], record["genome"]) for record in records] == [("s1", "mm39"), ("s2", None)]

@@ -4,6 +4,7 @@ import pytest
 
 from DAJIN2.core.preprocess.alignment.midsv_caller import (
     _find_n_boundaries,
+    calculate_duplicated_length,
     convert_consecutive_indels_to_match,
     convert_flag_to_strand,
     replace_internal_n_to_d,
@@ -130,3 +131,22 @@ def test_convert_flag_to_strand(input_sample, expected_output):
 )
 def test_convert_consecutive_indels_to_match(cons, expected):
     assert convert_consecutive_indels_to_match(cons) == expected
+
+
+@pytest.mark.parametrize(
+    "alignments, expected",
+    [
+        # Single alignment
+        ([(0, 1, "10S100M")], 0),
+        # Split by a deletion without shared bases
+        ([(0, 1, "100M50S"), (0, 201, "100S50M")], 0),
+        # The last 20 bases of the first alignment are aligned again
+        ([(0, 1, "100M50S"), (0, 201, "80S70M")], 20),
+        # Read coordinates of a reverse-strand alignment start from its right end
+        ([(0, 1, "100M50S"), (16, 201, "50M100S")], 0),
+        # The shared bases are also shared on the reference, so they are not duplicated
+        ([(0, 1, "100M50S"), (0, 81, "80S70M")], 0),
+    ],
+)
+def test_calculate_duplicated_length(alignments, expected):
+    assert calculate_duplicated_length(alignments) == expected

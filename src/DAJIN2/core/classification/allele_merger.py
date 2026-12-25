@@ -85,7 +85,7 @@ def merge_minor_alleles(score_of_each_alleles: list[dict], threshold: int = 5) -
             if allele_predicted != minor_allele:
                 continue
             for g in group:
-                if g["ALLELE"] in minor_allele:
+                if g["ALLELE"] == minor_allele:
                     g["SCORE"] = float("-inf")
 
         allele_counts = count_allele_with_max_score(score_of_minor_alleles)

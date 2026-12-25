@@ -57,6 +57,9 @@ def test_revcomp_inversion(sequence, expected):
         (["=A", "=T", "=C", "=G"], "ATCG"),  # Simple match only
         (["+a|+t|+g|=a"], "tcat"),  # Single insertion with match
         (["=a", "=c", "=t"], "agt"),  # Simple inversion
+        (["=A", "+T|+T|-C", "=G"], "ATTG"),  # Insertion followed by deletion
+        (["+G|=A", "=C", "+T|-C", "=G"], "GACTG"),  # Insertion followed by deletion after another insertion
+        (["=A", "+T|*CG", "=G"], "ATGG"),  # Insertion followed by substitution
         ([], ""),  # Empty midsv_tags
     ],
 )

@@ -158,6 +158,36 @@ def test_append_insertion_allele(midsv_sv_allele, midsv_consensus, expected):
             ["=A", "<span class='Inv'>", "=c", "*gc", "</span>", "=A"],
             ["<p class='p_seq'>", "A", "<span class='Inv'>", "C<span class='Sub'>C</span>", "</span>", "A", "</p>"],
         ),
+        # Insertion followed by deletion
+        (
+            ["=A", "+C|+C|-G", "-T", "=A"],
+            [
+                "<p class='p_seq'>",
+                "A",
+                "<span class='Ins'>CC</span><span class='Del'>G</span>",
+                "<span class='Del'>T</span>",
+                "A",
+                "</p>",
+            ],
+        ),
+        # Insertion followed by substitution
+        (
+            ["=A", "+C|+C|*GT", "=A"],
+            ["<p class='p_seq'>", "A", "<span class='Ins'>CC</span><span class='Sub'>T</span>", "A", "</p>"],
+        ),
+        # Inversion with insertion followed by deletion
+        (
+            ["=A", "<span class='Inv'>", "=c", "+g|+g|-c", "</span>", "=A"],
+            [
+                "<p class='p_seq'>",
+                "A",
+                "<span class='Inv'>",
+                "C<span class='Ins'>GG</span><span class='Del'>C</span>",
+                "</span>",
+                "A",
+                "</p>",
+            ],
+        ),
         # No mutation, just sequence
         (["=A", "=T", "=G", "=C"], ["<p class='p_seq'>", "A", "T", "G", "C", "</p>"]),
         # Empty list

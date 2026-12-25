@@ -296,3 +296,12 @@ class TestExtractAnomalLoci:
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+@pytest.mark.parametrize("percentage", [5, 10, 20, 50])
+def test_detect_anomalies_when_control_has_no_errors(percentage):
+    values_control = np.zeros(1000)
+    values_sample = np.zeros(1000)
+    values_sample[500] = percentage
+
+    assert detect_anomalies(values_sample, values_control, threshold=0.1) == {500}

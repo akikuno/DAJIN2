@@ -162,6 +162,12 @@ def execute_batch_mode(arguments: dict[str]):
     headers = set(records[0].keys())
     validate_headers_of_batch_file(headers, path_batchfile)
 
+    # Validate required values, while optional columns can be empty
+    for record in records:
+        empty_columns = [column for column in ("sample", "control", "allele", "name") if record[column] in (None, "")]
+        if empty_columns:
+            raise ValueError(f"{path_batchfile} contains empty values in {empty_columns}: {record}")
+
     # Validate contents and fetch genome urls
     genome_with_server_urls = {}
     records.sort(key=lambda x: x["name"])

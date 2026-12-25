@@ -11,48 +11,67 @@ from DAJIN2.utils import fileio, midsv_handler, sam_handler
 from DAJIN2.utils.allele_handler import to_allele_key
 
 
-def extract_preset_and_cigar_by_qname(path_sam_files: list[Path]) -> dict[dict[str, str]]:
-    preset_cigar_by_qname = defaultdict(dict)
-    # Extract preset and CIGAR
+def extract_alignments_by_qname(path_sam_files: list[Path]) -> dict[str, dict[str, list[tuple[int, int, str]]]]:
+    """Collect (FLAG, POS, CIGAR) of every alignment for each read and preset."""
+    alignments_by_qname = defaultdict(lambda: defaultdict(list))
     for path in path_sam_files:
         preset = path.stem
-        sam: list[list[str]] = fileio.read_sam(path)
-        for record in sam:
+        for record in fileio.read_sam(path):
             if record[0].startswith("@"):
                 continue
-            qname = record[0]
-            cigar = record[5]
-            if qname in preset_cigar_by_qname and preset in preset_cigar_by_qname[qname]:
-                cigar += preset_cigar_by_qname[qname][preset]
-            preset_cigar_by_qname[qname].update({preset: cigar})
-    return dict(preset_cigar_by_qname)
+            alignments_by_qname[record[0]][preset].append((int(record[1]), int(record[3]), record[5]))
+    return {qname: dict(alignments) for qname, alignments in alignments_by_qname.items()}
 
 
-def extract_best_preset(preset_cigar_by_qname: dict[str, dict[str, str]]) -> dict[str, str]:
-    """Select the preset with the longest alignment length."""
-    best_preset = defaultdict(str)
-    for qname in preset_cigar_by_qname:
-        preset_cigar = preset_cigar_by_qname[qname]
-        if preset_cigar == {}:
-            continue
+def _calculate_overlap(intervals: list[tuple[int, int]]) -> int:
+    """Calculate how many positions are covered redundantly by half-open intervals."""
+    overlap = 0
+    max_end = 0
+    for start, end in sorted(intervals):
+        overlap += max(0, min(max_end, end) - start)
+        max_end = max(max_end, end)
+    return overlap
 
+
+def calculate_duplicated_length(alignments: list[tuple[int, int, str]]) -> int:
+    """
+    Calculate the number of read bases that split alignments place on more than one reference position.
+
+    For example, a read with a single copy of a sequence can be aligned to both copies of a tandem duplication.
+    Bases that also overlap on the reference are excluded because they are merged into one MIDSV tag.
+    """
+    if len(alignments) == 1:
+        return 0
+
+    query_intervals = []
+    reference_intervals = []
+    for flag, position, cigar in alignments:
+        operations = [(int(c[:-1]), c[-1]) for c in sam_handler.split_cigar(cigar)]
+        if is_reverse_strand(flag):
+            operations.reverse()
+        clipped_length, operation = operations[0]
+        query_start = clipped_length if operation in "SH" else 0
+        query_length = sum(length for length, operation in operations if operation in "MI=X")
+        query_intervals.append((query_start, query_start + query_length))
+        reference_intervals.append((position, position + sam_handler.calculate_alignment_length(cigar)))
+
+    return max(0, _calculate_overlap(query_intervals) - _calculate_overlap(reference_intervals))
+
+
+def extract_best_preset(alignments_by_qname: dict[str, dict[str, list[tuple[int, int, str]]]]) -> dict[str, str]:
+    """Select the preset with the longest alignment length, ignoring duplicated bases. Ties prefer map-ont."""
+    best_preset = {}
+    for qname, alignments_by_preset in alignments_by_qname.items():
         alignment_lengths = {
-            preset: sam_handler.calculate_alignment_length(cigar) for preset, cigar in preset_cigar.items()
+            preset: sum(sam_handler.calculate_alignment_length(cigar) for *_, cigar in alignments)
+            - calculate_duplicated_length(alignments)
+            for preset, alignments in alignments_by_preset.items()
         }
+        best_preset[qname] = max(
+            alignment_lengths, key=lambda preset: (alignment_lengths[preset], preset == "map-ont")
+        )
 
-        # If all alignment lengths are the same, prioritize map-ont
-        if len(set(alignment_lengths.values())) == 1 and "map-ont" in alignment_lengths:
-            best_preset[qname] = "map-ont"
-            continue
-
-        # Define a custom key function to prioritize map-ont
-        def custom_key(key: str, alignment_lengths=alignment_lengths) -> tuple[int, bool]:
-            return (alignment_lengths[key], key == "map-ont")
-
-        max_key = max(alignment_lengths, key=custom_key)
-        best_preset[qname] = max_key
-
-    return dict(best_preset)
+    return best_preset
 
 
 def extract_best_alignment_length_from_sam(path_sam_files: list[Path], best_preset: dict[str, str]) -> list[list[str]]:
@@ -220,6 +239,18 @@ def append_best_preset(midsv_sample: list[dict], best_preset: dict[str, str]) ->
         yield m
 
 
+def append_duplicated_length(
+    midsv_sample: Iterator[dict],
+    alignments_by_qname: dict[str, dict[str, list[tuple[int, int, str]]]],
+    best_preset: dict[str, str],
+) -> Iterator[dict]:
+    for m in midsv_sample:
+        qname = m["QNAME"]
+        if qname in best_preset:
+            m["DUPLICATED_LENGTH"] = calculate_duplicated_length(alignments_by_qname[qname][best_preset[qname]])
+        yield m
+
+
 ###########################################################
 # main
 ###########################################################
@@ -252,8 +283,8 @@ def generate_midsv(ARGS, is_control: bool = False, is_sv: bool = False) -> None:
             path_sam_files = list(Path(ARGS.tempdir, name, "sam", allele_key).glob("*.sam"))
             path_midsv_output = Path(ARGS.tempdir, name, "midsv", allele_key, f"{name}_midsv.jsonl")
 
-        preset_cigar_by_qname = extract_preset_and_cigar_by_qname(path_sam_files)
-        best_preset = extract_best_preset(preset_cigar_by_qname)
+        alignments_by_qname = extract_alignments_by_qname(path_sam_files)
+        best_preset = extract_best_preset(alignments_by_qname)
         sam_best_alignments = extract_best_alignment_length_from_sam(path_sam_files, best_preset)
 
         # Remove path_midsv_directory if there are no alignments
@@ -269,4 +300,5 @@ def generate_midsv(ARGS, is_control: bool = False, is_sv: bool = False) -> None:
         midsv_sample = filter_samples_by_n_proportion(midsv_sample)
         midsv_sample = convert_consecutive_indels(midsv_sample)
         midsv_sample = append_best_preset(midsv_sample, best_preset)
+        midsv_sample = append_duplicated_length(midsv_sample, alignments_by_qname, best_preset)
         fileio.write_jsonl(midsv_sample, path_midsv_output)

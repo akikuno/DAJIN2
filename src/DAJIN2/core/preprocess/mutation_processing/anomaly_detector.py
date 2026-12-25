@@ -16,6 +16,10 @@ def cosine_distance(x: list[float], y: list[float]) -> float:
     if x_arr.size == 0 or y_arr.size == 0:
         return 0.0
 
+    # Two loci without any mutations are identical
+    if not x_arr.any() and not y_arr.any():
+        return 0.0
+
     denominator = np.linalg.norm(x_arr) * np.linalg.norm(y_arr)
     if denominator == 0 or np.isnan(denominator):
         return 1.0

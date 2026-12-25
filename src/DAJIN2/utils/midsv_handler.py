@@ -46,11 +46,8 @@ def convert_midsvs_to_sequence(midsv_tags: list[str]) -> str:
             insertions, last_tag = tag.split("|")[:-1], tag.split("|")[-1]
             ins_seq = "".join([ins[1] for ins in insertions])
             sequence.append(ins_seq)
-            if last_tag.startswith("-"):
-                pass
-            else:  # match or substitution
-                last_seq = last_tag[-1]
-            sequence.append(last_seq)
+            if not last_tag.startswith("-"):  # match or substitution
+                sequence.append(last_tag[-1])
         else:  # match or substitution or inversion
             sequence.append(tag[-1])
 
