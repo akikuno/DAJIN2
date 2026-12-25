@@ -1,6 +1,13 @@
+import random
+from collections import Counter
+
 import pytest
 
-from DAJIN2.core.preprocess.structural_variants.sv_detector import get_index_and_sv_size
+from DAJIN2.core.preprocess.structural_variants.sv_detector import (
+    call_consensus_insertion,
+    get_index_and_sv_size,
+    polish_sequence,
+)
 
 
 @pytest.mark.parametrize(
@@ -72,3 +79,39 @@ from DAJIN2.core.preprocess.structural_variants.sv_detector import get_index_and
 def test_get_index_and_sv_size(misdv_string, sv_type, mutation_loci, index_converter, expected):
     result = get_index_and_sv_size(misdv_string, sv_type, mutation_loci, index_converter)
     assert result == expected
+
+
+def _to_insertion_tag(sequence: str, anchor: str = "=G") -> str:
+    return "|".join([*(f"+{base}" for base in sequence), anchor])
+
+
+def test_call_consensus_insertion():
+    rng = random.Random(0)
+    truth = "".join(rng.choices("ACGT", k=200))
+    reads = []
+    for _ in range(50):
+        read = list(truth)
+        for i in rng.sample(range(200), 6):  # Every read has errors
+            read[i] = rng.choice(["", "A", "C", "G", "T", read[i] * 2])
+        reads.append("".join(read))
+    tags = [_to_insertion_tag(read) for read in reads if read != truth]
+    size = Counter(tag.count("|") for tag in tags).most_common(1)[0][0]
+    assert call_consensus_insertion(tags, size) == _to_insertion_tag(truth)
+
+
+def test_call_consensus_insertion_of_identical_reads():
+    assert call_consensus_insertion([_to_insertion_tag("ACGT", "-G")] * 3, 4) == _to_insertion_tag("ACGT", "-G")
+    assert call_consensus_insertion([], 4) is None
+
+
+@pytest.mark.parametrize(
+    "draft, sequences, expected",
+    [
+        ("ACGT", ["ACT", "ACT", "ACGT"], "ACT"),
+        ("ACT", ["ACGT", "ACGT", "ACT"], "ACGT"),
+        ("ACGT", ["AGGT", "AGGT", "ACGT"], "AGGT"),
+        ("ACGT", ["AGGT", "ACGT"], "ACGT"),  # The draft is retained in the case of a tie
+    ],
+)
+def test_polish_sequence(draft, sequences, expected):
+    assert polish_sequence(draft, sequences) == expected

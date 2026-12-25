@@ -58,6 +58,9 @@
 - Fix false alleles caused by sequencing errors near an insertion or a deletion shared by many reads (e.g. in homozygous or compound heterozygous samples).
   Reads whose sequence around the insertion or deletion is infrequent and differs by one or two bases from a much more frequent one are now assigned to the allele of the latter.
 
+- Fix false alleles, and wrong bases in the sequences, of automatically detected large insertions.
+  The inserted sequence was taken from a single read when all the reads had different sequencing errors. It is now determined by the majority of up to 100 reads.
+
 - Fix minor alleles that were merged into a more abundant allele, because the search for the number of clusters stopped too early (e.g. an allele with a 6-base insertion next to an allele with a 5-base deletion).
   The number of clusters is now determined from the reads that share the same mutations with several other reads, so that a few exceptional reads do not stop the search.
 

@@ -5,6 +5,7 @@ from itertools import chain
 from pathlib import Path
 
 import numpy as np
+from rapidfuzz.distance import Levenshtein
 
 from DAJIN2.core.clustering.clustering import optimize_labels
 from DAJIN2.core.preprocess.structural_variants.sv_handler import (
@@ -18,6 +19,9 @@ from DAJIN2.utils.allele_handler import to_allele_key
 from DAJIN2.utils.midsv_handler import convert_midsvs_to_sequence, is_inversion_tag
 
 MIN_LARGE_INSERTION = 50
+MAX_READS_FOR_CONSENSUS = 100
+MAX_DIFFERENCE_IN_SIZE = 0.1
+MAX_ITERATIONS = 5
 
 ###############################################################################
 # Extract features for clustering
@@ -175,6 +179,51 @@ def remove_invalid_sv(midsv_by_label: dict[int, list[str]]) -> dict[int, list[st
     }
 
 
+def polish_sequence(draft: str, sequences: list[str]) -> str:
+    """Correct the draft by the majority of the sequences aligned to it."""
+    bases = [Counter() for _ in draft]
+    insertions = [Counter() for _ in range(len(draft) + 1)]
+    for sequence in sequences:
+        for tag, start_draft, end_draft, start, end in Levenshtein.opcodes(draft, sequence):
+            if tag == "insert":
+                insertions[start_draft][sequence[start:end]] += 1
+            else:
+                aligned = sequence[start:end] or [""] * (end_draft - start_draft)  # Empty when the bases are deleted
+                for i, base in zip(range(start_draft, end_draft), aligned):
+                    bases[i][base] += 1
+
+    polished = []
+    for i, insertion in enumerate(insertions):
+        if insertion:
+            inserted, count = max(insertion.items(), key=lambda x: (x[1], x[0]))
+            if count > len(sequences) / 2:
+                polished.append(inserted)
+        if i < len(draft):
+            polished.append(max(bases[i], key=lambda base: (bases[i][base], base == draft[i], base)))
+    return "".join(polished)
+
+
+def call_consensus_insertion(insertion_tags: list[str], size: int) -> str | None:
+    """
+    Call the consensus of inserted sequences (e.g. "+A|+C|=G").
+
+    Every read of a large insertion has sequencing errors, so that the most frequent sequence is not always correct.
+    """
+    counts = Counter(tag for tag in insertion_tags if tag.count("|") == size)
+    if not counts:
+        return None
+    draft_tag = counts.most_common(1)[0][0]
+    *inserted, anchor = draft_tag.split("|")
+    draft = "".join(tag[1] for tag in inserted)
+    sequences = ["".join(tag[1] for tag in insertion.split("|")[:-1]) for insertion in insertion_tags]
+    for _ in range(MAX_ITERATIONS):
+        polished = polish_sequence(draft, sequences)
+        if polished == draft:
+            break
+        draft = polished
+    return "|".join([*(f"+{base}" for base in draft), anchor])
+
+
 def get_midsv_consensus_by_label(
     index_and_sv_size_by_label, path_midsv_sample, labels, sv_type, fasta_control
 ) -> dict[int, list[str]]:
@@ -215,20 +264,25 @@ def get_midsv_consensus_by_label(
             midsv_by_label[label] = midsv_tags_control
 
     else:  # sv_type == "insertion"
-        # Count the inserted sequences only at the required positions, without holding the tags of all reads
-        insertion_counts = defaultdict(lambda: defaultdict(Counter))
+        # Hold the inserted sequences only at the required positions, without holding the tags of all reads
+        insertion_tags = defaultdict(lambda: defaultdict(list))
         midsv_iter = (m["MIDSV"].split(",") for m in fileio.read_jsonl(path_midsv_sample))
         for label, midsv_tags in zip(labels, midsv_iter):
             for index, size in consensus_index_and_sv_size_by_label[label].items():
                 tag = midsv_tags[index]
-                if size > 0 and tag.startswith("+") and tag.count("|") == size:
-                    insertion_counts[label][index][tag] += 1
+                if (
+                    size > 0
+                    and tag.startswith("+")
+                    and abs(tag.count("|") - size) <= size * MAX_DIFFERENCE_IN_SIZE
+                    and len(insertion_tags[label][index]) < MAX_READS_FOR_CONSENSUS
+                ):
+                    insertion_tags[label][index].append(tag)
 
         consensus_insertion_by_label = defaultdict(dict)
         for label in dict.fromkeys(labels):
-            for index in consensus_index_and_sv_size_by_label[label]:
-                if insertion_counts[label][index]:
-                    consensus_insertion = insertion_counts[label][index].most_common(1)[0][0]
+            for index, size in consensus_index_and_sv_size_by_label[label].items():
+                consensus_insertion = call_consensus_insertion(insertion_tags[label][index], size)
+                if consensus_insertion:
                     consensus_insertion_by_label[label][index] = consensus_insertion
 
         ###################################################
