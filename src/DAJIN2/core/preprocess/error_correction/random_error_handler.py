@@ -24,13 +24,14 @@ def extract_random_errors(
     alpha: float = 0.05,
 ) -> dict[str, set[int]]:
     """
-    Extract loci whose excess of mutations over the control can be explained by chance.
+    Extract loci whose excess of insertions or deletions over the control can be explained by chance.
+    Substitutions are evaluated for each base in `substitution_error_handler`.
 
     Sequencing errors differ between the sample and the control by chance, and thousands of loci are compared.
     Therefore, some loci always show a difference that looks like a minor allele unless the number of loci is considered.
     """
-    random_errors = {}
-    for mut in ("+", "-", "*"):
+    random_errors = {"*": set()}
+    for mut in ("+", "-"):
         counts = [
             indels_count_sample[mut],
             indels_count_sample["="],

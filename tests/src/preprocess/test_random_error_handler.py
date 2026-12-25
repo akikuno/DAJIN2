@@ -7,12 +7,12 @@ from DAJIN2.core.preprocess.error_correction.random_error_handler import calc_pv
 
 
 def _counts(coverage: int, mutations: dict[int, int], length: int = 2500, error: int = 0) -> dict[str, list[int]]:
-    substitutions = [mutations.get(i, error) for i in range(length)]
+    deletions = [mutations.get(i, error) for i in range(length)]
     return {
-        "=": [coverage - n for n in substitutions],
-        "*": substitutions,
+        "=": [coverage - n for n in deletions],
+        "-": deletions,
         "+": [0] * length,
-        "-": [0] * length,
+        "*": [0] * length,
     }
 
 
@@ -25,11 +25,11 @@ def test_pvalues_are_equal_to_fisher_exact_test():
 def test_differences_by_chance_are_errors_but_minor_alleles_are_not():
     control = _counts(1000, {}, error=10)  # 1% errors
     sample = _counts(1000, {100: 25, 200: 60, 300: 500}, error=10)  # 1.5% excess by chance, 5% and 49% alleles
-    loci = {"*": {100, 200, 300}, "+": set(), "-": set()}
+    loci = {"-": {100, 200, 300}, "+": set(), "*": set()}
 
-    assert extract_random_errors(sample, control, loci) == {"*": {100}, "+": set(), "-": set()}
+    assert extract_random_errors(sample, control, loci) == {"-": {100}, "+": set(), "*": set()}
 
 
 def test_loci_without_reads_are_errors():
     empty = _counts(0, {})
-    assert extract_random_errors(empty, empty, {"*": {1}, "+": set(), "-": set()})["*"] == {1}
+    assert extract_random_errors(empty, empty, {"-": {1}, "+": set(), "*": set()})["-"] == {1}

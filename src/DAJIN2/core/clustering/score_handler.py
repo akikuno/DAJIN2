@@ -40,6 +40,18 @@ def discard_common_error(percent_subtraction: list[dict[str, float]], threshold:
     return [{k: v for k, v in samp.items() if v > threshold} for samp in percent_subtraction]
 
 
+def discard_substitution_errors(
+    percent_discarded: list[dict[str, float]], substitution_errors: dict[int, set[str]], knockin_loci: set[int]
+) -> list[dict[str, float]]:
+    """Discard substitutions regarded as sequencing errors, which can be at the same loci as true mutations."""
+    return [
+        samp
+        if i in knockin_loci or i not in substitution_errors
+        else {k: v for k, v in samp.items() if k.split(",")[1] not in substitution_errors[i]}
+        for i, samp in enumerate(percent_discarded)
+    ]
+
+
 def discard_matches_and_ns(percent_discarded: list[dict[str, float]]) -> list[dict[str, float]]:
     result = []
     for mutation_percent in percent_discarded:
@@ -118,7 +130,11 @@ def update_insertion_score(
 
 
 def make_score(
-    path_sample, path_control, mutation_loci: list[set[int]], knockin_loci: list[set[int]]
+    path_sample,
+    path_control,
+    mutation_loci: list[set[int]],
+    knockin_loci: set[int],
+    substitution_errors: dict[int, set[str]],
 ) -> list[dict[str, float]]:
     midsv_tags_sample = generate_mutation_kmers(path_sample, mutation_loci, compress_ins=True)
     midsv_tags_control = generate_mutation_kmers(path_control, mutation_loci, compress_ins=True)
@@ -128,6 +144,7 @@ def make_score(
     percent_control = call_percent(counts_control)
     percent_subtraction = subtract_percentage(percent_sample, percent_control, knockin_loci)
     percent_discarded = discard_common_error(percent_subtraction, 0.5)
+    percent_discarded = discard_substitution_errors(percent_discarded, substitution_errors, knockin_loci)
     percent_discarded = update_insertion_score(percent_discarded, mutation_loci)
     mutation_score = discard_matches_and_ns(percent_discarded)
     return mutation_score
