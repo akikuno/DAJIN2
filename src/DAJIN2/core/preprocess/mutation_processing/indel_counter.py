@@ -72,6 +72,28 @@ def normalize_indels(count: dict[str, list[int]]) -> dict[str, np.array]:
     return count_normalized
 
 
+def calc_interquartile_mean(values: np.ndarray) -> float:
+    values = np.sort(np.asarray(values, dtype=float))
+    quarter = len(values) // 4
+    return float(values[quarter : len(values) - quarter].mean()) if len(values) else 0.0
+
+
+def calc_error_ratios(indels_sample: dict[str, np.array], indels_control: dict[str, np.array]) -> dict[str, float]:
+    """
+    Estimate how many times more frequent sequencing errors are in the sample than in the control.
+
+    The quality of reads differs between sequencing runs. Most loci do not have mutations, so that the means
+    without the highest and lowest quarters of the loci represent the errors.
+    A ratio less than 1 is regarded as 1.
+    """
+    ratios = {}
+    for mut in ("+", "-", "*"):
+        errors_control = calc_interquartile_mean(indels_control[mut])
+        errors_sample = calc_interquartile_mean(indels_sample[mut])
+        ratios[mut] = max(1.0, errors_sample / errors_control) if errors_control > 0 else 1.0
+    return ratios
+
+
 def minimize_mutation_counts(
     indels_control: dict[str, np.array], indels_sample: dict[str, np.array]
 ) -> dict[str, np.array]:

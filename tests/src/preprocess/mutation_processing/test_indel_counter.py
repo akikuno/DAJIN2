@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from DAJIN2.core.preprocess.mutation_processing.indel_counter import (
+    calc_error_ratios,
     count_indels,
     count_small_mutations,
     minimize_mutation_counts,
@@ -203,3 +204,21 @@ def test_count_small_mutations(length, expected):
     assert counts["-"][1] == counts["+"][1] == expected
     assert counts["="][:2] == [2, 1]
     assert counts["*"][0] == 1
+
+
+def _indels(percent: float, mutations: dict[int, float], length: int = 1000) -> dict[str, np.ndarray]:
+    values = np.full(length, percent)
+    for i, value in mutations.items():
+        values[i] = value
+    return {"+": values, "-": values, "*": values}
+
+
+def test_error_ratios_are_not_affected_by_mutations():
+    ratios = calc_error_ratios(_indels(1.6, dict.fromkeys(range(200), 50)), _indels(0.8, {500: 10}))
+    assert ratios == pytest.approx({"+": 2.0, "-": 2.0, "*": 2.0})
+
+
+def test_error_ratios_are_one_when_the_sample_has_fewer_errors_or_the_control_has_no_errors():
+    assert calc_error_ratios(_indels(0.5, {}), _indels(1.0, {})) == {"+": 1.0, "-": 1.0, "*": 1.0}
+    assert calc_error_ratios(_indels(0.5, {}), _indels(0.0, {})) == {"+": 1.0, "-": 1.0, "*": 1.0}
+    assert calc_error_ratios(_indels(0.5, {}, 0), _indels(0.0, {}, 0)) == {"+": 1.0, "-": 1.0, "*": 1.0}

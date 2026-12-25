@@ -13,7 +13,7 @@ Reads with the same base as the control are not regarded as errors, because they
 """
 
 MIN_PERCENT_OF_SUBSTITUTION = 20
-MAX_PERCENT_OF_DELETION_ERRORS = 20
+MAX_RATIO_OF_DELETIONS = 0.15  # Deletions of the same base can also be induced by genome editing
 MAX_PERCENT_OF_OTHER_ERRORS = 3
 MIN_RATIO_TO_EXPECTED = 2
 
@@ -42,7 +42,7 @@ def find_errors(count: Counter, num_deletions_control: int, coverage_control: in
     # Reads without the substitution are expected to have deletions as frequently as the control
     num_others = coverage - count["-"] - count[substitution]
     num_expected = num_others * num_deletions_control / max(1, coverage_control)
-    is_minor = count["-"] / coverage * 100 < MAX_PERCENT_OF_DELETION_ERRORS
+    is_minor = count["-"] < count[substitution] * MAX_RATIO_OF_DELETIONS
     if is_minor and count["-"] > num_expected * MIN_RATIO_TO_EXPECTED:
         errors.add("-")
 
