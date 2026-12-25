@@ -65,6 +65,7 @@ def _tags(deletion: tuple[int, int] = (0, 0), insertion: tuple[int, int] = (0, 0
         (_tags(deletion=(100, 100)), _tags(deletion=(250, 100)), 25.0),
         (_tags(insertion=(100, 50)), _tags(), 25.0),
         (_tags(insertion=(100, 60)), _tags(insertion=(105, 60)), 0.0),
+        (_tags(insertion=(100, 60)), _tags(insertion=(100, 200)), 25.0),  # Different lengths
         (_tags(), _tags(deletion=(100, 100)), 0.0),
         (["=A"] * 100 + ["=a"] * 60 + ["=A"] * 240, _tags(), 25.0),
     ],

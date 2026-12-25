@@ -42,7 +42,11 @@ def calc_percent_of_full_length_reads(result_sample: list[dict]) -> dict[int, fl
 
 
 def extract_large_svs(midsv_tags: list[str]) -> list[tuple[str, int, int]]:
-    """Extract deletions, inversions, and insertions of 50 bases or more as (type, start, end)."""
+    """
+    Extract deletions, inversions, and insertions of 50 bases or more as (type, start, end).
+
+    The end of an insertion is the start plus its length, so that insertions with different lengths are distinguished.
+    """
 
     def get_type(tag: str) -> str:
         if tag.startswith("-"):
@@ -56,7 +60,10 @@ def extract_large_svs(midsv_tags: list[str]) -> list[tuple[str, int, int]]:
         if sv_type and end - start >= MIN_LARGE_SV:
             large_svs.append((sv_type, start, end))
         start = end
-    large_svs.extend(("insertion", i, i) for i, tag in enumerate(midsv_tags) if tag.count("|") >= MIN_LARGE_SV)
+    for i, tag in enumerate(midsv_tags):
+        num_inserted = tag.count("|")
+        if num_inserted >= MIN_LARGE_SV:
+            large_svs.append(("insertion", i, i + num_inserted))
     return large_svs
 
 
