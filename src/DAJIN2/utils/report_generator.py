@@ -82,6 +82,9 @@ def add_undetermined_reads(results_summary: list[dict[str, str]], directory: Pat
         undetermined = fileio.load_pickle(Path(directory, row["Sample"], "classification", "undetermined.pickle"))
         row["Number of undetermined reads"] = undetermined["READNUM"]
         row["Percent of undetermined reads"] = undetermined["PERCENT"]
+        row["Alleles of undetermined reads"] = ", ".join(
+            f"{' / '.join(alleles)}: {num_reads}" for alleles, num_reads in undetermined["ALLELES"].items()
+        )
     return results_summary
 
 
