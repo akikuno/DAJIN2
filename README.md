@@ -482,8 +482,14 @@ In the report, **Allele type** indicates the allele category, and **Percent of r
 ## 2. read_summary.xlsx
 
 read_summary.xlsx lists the read counts and proportions for each allele.  
+**Undetermined reads**, which match two or more alleles equally well (e.g., reads that do not reach the locus where the alleles differ), are not included in **Percent of reads**. Their number and their percentage of all the classified reads are shown in **Number of undetermined reads** and **Percent of undetermined reads** for each sample.  
 The stacked bar chart in the report is a visualization of `read_summary.xlsx`.  
 Use it as a reference when preparing figures for publications.
+
+The following columns help to judge whether an allele, especially a minor one, really exists in the sample.  
+
+- **Percent of full-length reads**: the percentage of the reads that reach within 50 bases of both ends of the allele. In PCR amplicon sequencing, a much lower percentage than those of the other alleles suggests that the allele is derived from fragments of reads. This column is not informative for samples that are not amplified by PCR.  
+- **Possible sequencing errors of**: a more abundant mutant allele (10 times or more) from which the allele differs by only one or two bases. Sequencing errors in the reads of the abundant allele can be reported as such an allele. True mutations can also be similar to each other, so please check the BAM files.  
 
 ## 3. BAM and VCF
 

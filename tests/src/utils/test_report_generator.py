@@ -5,7 +5,7 @@ import subprocess
 import textwrap
 from pathlib import Path
 
-from DAJIN2.utils import report_generator
+from DAJIN2.utils import fileio, report_generator
 
 
 def test_report_controls_deduplicate_same_allele_type_without_collapsing_stacks(tmp_path):
@@ -183,3 +183,13 @@ def test_names_in_reports_cannot_close_script_elements():
     text = report_generator.dumps_for_script(data)
     assert "<" not in text
     assert json.loads(text) == data
+
+
+def test_undetermined_reads_are_added_to_each_row(tmp_path):
+    for sample, readnum, percent in (("s1", 3, 0.3), ("s2", 0, 0.0)):
+        directory = tmp_path / sample / "classification"
+        directory.mkdir(parents=True)
+        fileio.save_pickle({"READNUM": readnum, "PERCENT": percent}, directory / "undetermined.pickle")
+    rows = report_generator.add_undetermined_reads([{"Sample": "s1"}, {"Sample": "s1"}, {"Sample": "s2"}], tmp_path)
+    assert [row["Number of undetermined reads"] for row in rows] == [3, 3, 0]
+    assert [row["Percent of undetermined reads"] for row in rows] == [0.3, 0.3, 0.0]

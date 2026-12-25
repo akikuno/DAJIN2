@@ -76,6 +76,23 @@ def summarize_info(results_all: list[dict[str, str]]) -> list[dict[str, str]]:
     return sorted(unique_rows, key=lambda x: [x["Sample"], x["Label"]])
 
 
+def add_undetermined_reads(results_summary: list[dict[str, str]], directory: Path) -> list[dict[str, str]]:
+    """Add the reads that match two or more alleles equally well. They are excluded from `Percent of reads`."""
+    for row in results_summary:
+        undetermined = fileio.load_pickle(Path(directory, row["Sample"], "classification", "undetermined.pickle"))
+        row["Number of undetermined reads"] = undetermined["READNUM"]
+        row["Percent of undetermined reads"] = undetermined["PERCENT"]
+    return results_summary
+
+
+def add_reliability(results_summary: list[dict[str, str]], directory: Path) -> list[dict[str, str]]:
+    """Add the indicators to judge whether each allele really exists in the sample."""
+    for row in results_summary:
+        reliability = fileio.load_pickle(Path(directory, row["Sample"], "consensus", "reliability.pickle"))
+        row.update(reliability[row["Label"]])
+    return results_summary
+
+
 def add_allele_type(results_summary: list[dict[str, str]]) -> list[dict[str, str]]:
     for row in results_summary:
         row["Allele type"] = format_allele_type_label(row.get("Allele", ""), row.get("Type", ""))
@@ -348,6 +365,8 @@ def report(NAME: str) -> None:
 
     results_all = extract_all_info(Path(TEMP_ROOT_DIR, NAME, "result"))
     results_summary = summarize_info(results_all)
+    results_summary = add_reliability(results_summary, Path(TEMP_ROOT_DIR, NAME))
+    results_summary = add_undetermined_reads(results_summary, Path(TEMP_ROOT_DIR, NAME))
 
     # Write to Excel
     fileio.write_xlsx(results_summary, Path(report_directory, "read_summary.xlsx"))

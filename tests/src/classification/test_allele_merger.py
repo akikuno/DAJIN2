@@ -1,4 +1,4 @@
-from DAJIN2.core.classification.allele_merger import merge_minor_alleles
+from DAJIN2.core.classification.allele_merger import merge_minor_alleles, split_undetermined_reads
 
 
 def test_merge_minor_alleles_keeps_the_last_allele():
@@ -71,3 +71,36 @@ def test_merge_minor_alleles_does_not_confuse_partially_matching_names():
     result = [s for s in merge_minor_alleles(scores, threshold=5) if s["QNAME"] == "minor"]
 
     assert max(result, key=lambda s: s["SCORE"]) == {"QNAME": "minor", "SCORE": 9, "ALLELE": "control"}
+
+
+def _scores(qname: str, **scores: int) -> list[dict]:
+    return [{"QNAME": qname, "SCORE": score, "ALLELE": allele} for allele, score in scores.items()]
+
+
+def _count_reads(scores: list[dict]) -> tuple[dict[str, int], int]:
+    determined, undetermined = split_undetermined_reads(merge_minor_alleles(scores, threshold=5))
+    best = {}
+    for score in determined:
+        if score["QNAME"] not in best or best[score["QNAME"]]["SCORE"] < score["SCORE"]:
+            best[score["QNAME"]] = score
+    alleles = [score["ALLELE"] for score in best.values()]
+    return {allele: alleles.count(allele) for allele in sorted(set(alleles))}, len(undetermined)
+
+
+def test_undetermined_reads_do_not_depend_on_the_order_of_alleles():
+    reads = [("a", {"a": 10, "b": 9})] * 6 + [("b", {"a": 9, "b": 10})] * 6 + [("tie", {"a": 9, "b": 9})] * 4
+    for order in ("ab", "ba"):
+        scores = [s for i, (name, r) in enumerate(reads) for s in _scores(f"{name}{i}", **{a: r[a] for a in order})]
+        assert _count_reads(scores) == ({"a": 6, "b": 6}, 4)
+
+
+def test_ties_with_an_allele_without_its_own_reads_are_assigned_to_the_other():
+    reads = [{"a": 10, "b": 9}] * 6 + [{"a": 9, "b": 9}] * 20
+    for order in ("ab", "ba"):
+        scores = [s for i, r in enumerate(reads) for s in _scores(f"read{i}", **{a: r[a] for a in order})]
+        assert _count_reads(scores) == ({"a": 26}, 0)
+
+
+def test_reads_are_not_lost_when_all_of_them_are_ties():
+    scores = [s for i in range(10) for s in _scores(f"read{i}", a=9, b=9)]
+    assert _count_reads(scores) == ({"a": 10}, 0)
