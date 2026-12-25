@@ -62,11 +62,15 @@
 
 - Fix batch mode waiting forever, or finishing without an error, when a process is killed (e.g. due to insufficient memory).
 
+- Explain the cause when there are too few reads aligned to the control allele, instead of stopping with an unrelated error such as `FileNotFoundError`.
+
 - Accept one analysis at a time in the GUI. Starting another analysis could mix the files and logs of the running one.
 
 ## 🚀 Performance
 
 - Reduce the computation time of clustering without changing the results. Distances are calculated only between the reads whose mutations differ.
+
+- Reduce the memory usage and computation time of the correction of strand bias in clustering without changing the results.
 
 ## 🔧 Maintenance
 
