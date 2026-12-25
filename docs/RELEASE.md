@@ -72,6 +72,8 @@
 
 - Reduce the memory usage and computation time of the correction of strand bias in clustering without changing the results.
 
+- Reduce the computation time of counting mutations and unknown bases without changing the results.
+
 ## 🔧 Maintenance
 
 - Display the same reads in the HTML/IGV reports whenever the analysis is repeated.
