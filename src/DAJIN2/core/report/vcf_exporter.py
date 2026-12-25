@@ -5,7 +5,7 @@ from tempfile import NamedTemporaryFile
 
 import midsv
 
-from DAJIN2.core.preprocess.alignment import mapping
+from DAJIN2.core.preprocess.alignment import mapping, midsv_caller
 from DAJIN2.utils import fileio
 from DAJIN2.utils.allele_handler import to_allele_key
 from DAJIN2.utils.dna_handler import revcomp
@@ -15,7 +15,7 @@ from DAJIN2.utils.report_name_handler import build_report_filename
 LARGE_SV_THRESHOLD = 50
 VALID_DNA_BASES = frozenset("ACGTN")
 INFO_FIELD_PRIORITY = ("SVTYPE", "TYPE", "SVLEN", "SEQ", "QNAME")
-MAPPY_PRESET = "map-ont"
+MAPPY_PRESETS = ("map-ont", "map-hifi", "sr")
 INSERTION_RIGHT_ANCHOR_POS_INFO = "_INSERTION_RIGHT_ANCHOR_POS"
 INSERTION_RIGHT_ANCHOR_REF_INFO = "_INSERTION_RIGHT_ANCHOR_REF"
 SYMBOLIC_RIGHT_ANCHOR_REF_INFO = "_SYMBOLIC_RIGHT_ANCHOR_REF"
@@ -475,6 +475,37 @@ def _filter_primary_sam_lines(sam_lines: list[str]) -> list[str]:
     return filtered_lines
 
 
+def _select_best_sam_lines(sam_lines_by_preset: dict[str, list[str]]) -> list[str]:
+    """Select the preset that aligns the consensus best, in the same way as for reads."""
+    alignments_by_preset = {}
+    for preset, sam_lines in sam_lines_by_preset.items():
+        records = [line.split("\t") for line in sam_lines if not line.startswith("@")]
+        if records:
+            alignments_by_preset[preset] = [(int(record[1]), int(record[3]), record[5]) for record in records]
+    if not alignments_by_preset:
+        return []
+    return sam_lines_by_preset[midsv_caller.extract_best_preset({"query": alignments_by_preset})["query"]]
+
+
+def _replace_unaligned_bases_with_deletions(
+    midsv_tags: list[str], control_sequence: str, query_sequence: str
+) -> list[str]:
+    """
+    Convert control bases without an aligned counterpart to deletions.
+
+    The ends remain unknown only when the consensus itself is unknown there, which means they were not sequenced.
+    """
+    known_indices = [i for i, tag in enumerate(midsv_tags) if not _is_unknown_token(tag)]
+    if not known_indices:
+        return midsv_tags
+    start = known_indices[0] if query_sequence.upper().startswith("N") else 0
+    end = known_indices[-1] + 1 if query_sequence.upper().endswith("N") else len(midsv_tags)
+    return [
+        f"-{base}" if start <= i < end and _is_unknown_token(tag) else tag
+        for i, (tag, base) in enumerate(zip(midsv_tags, control_sequence.upper()))
+    ]
+
+
 def _align_sequence_to_control(control_sequence: str, query_sequence: str) -> list[str]:
     """Align a consensus sequence to control and return MIDSV tokens."""
     if control_sequence.upper() == query_sequence.upper():
@@ -487,20 +518,26 @@ def _align_sequence_to_control(control_sequence: str, query_sequence: str) -> li
     try:
         path_reference_fasta = _write_temp_fasta(control_sequence, "control")
         path_query_fasta = _write_temp_fasta(query_sequence, "query")
-        sam_lines = list(mapping.to_sam(path_reference_fasta, path_query_fasta, preset=MAPPY_PRESET))
-        if not sam_lines:
+        sam_lines_by_preset = {
+            preset: _filter_primary_sam_lines(
+                list(mapping.to_sam(path_reference_fasta, path_query_fasta, preset=preset))
+            )
+            for preset in MAPPY_PRESETS
+        }
+        best_sam_lines = _select_best_sam_lines(sam_lines_by_preset)
+        if not best_sam_lines:
             return []
 
-        primary_sam_lines = _filter_primary_sam_lines(sam_lines)
         with NamedTemporaryFile("w", delete=False, suffix=".sam") as temporary_sam:
             path_alignment_sam = Path(temporary_sam.name)
-            temporary_sam.writelines(primary_sam_lines)
+            temporary_sam.writelines(best_sam_lines)
 
         midsv_alignments = midsv.transform(path_sam=path_alignment_sam, qscore=False)
         if not midsv_alignments:
             return []
 
-        return midsv_alignments[0]["MIDSV"].split(",")
+        midsv_tags = midsv_alignments[0]["MIDSV"].split(",")
+        return _replace_unaligned_bases_with_deletions(midsv_tags, control_sequence, query_sequence)
     finally:
         for temporary_path in (path_reference_fasta, path_query_fasta, path_alignment_sam):
             if temporary_path is not None:
@@ -645,9 +682,17 @@ def _write_vcf(path_output: Path, records: list[dict[str, object]]) -> None:
             )
 
 
-def _is_inversion_in_control_coordinates(midsv_tags: list[str], control_sequence: str) -> bool:
-    """Return whether the tags annotate an inversion and correspond one-to-one to the control bases."""
-    return len(midsv_tags) == len(control_sequence) and any(_is_inversion_token(tag) for tag in midsv_tags)
+def _is_described_on_control(midsv_tags: list[str], control_sequence: str) -> bool:
+    """
+    Return whether the tags correspond one-to-one to the control bases.
+
+    This is the case for alleles predicted by DAJIN2, because structural variants are annotated on the control.
+    Inverted bases are described on the inversion allele, so they are not compared.
+    """
+    return len(midsv_tags) == len(control_sequence) and all(
+        _is_inversion_token(tag) or _is_unknown_token(tag) or _reference_base(tag) == base
+        for tag, base in zip(midsv_tags, control_sequence.upper())
+    )
 
 
 def _restore_control_bases_in_inversion(midsv_tags: list[str], control_sequence: str) -> list[str]:
@@ -662,7 +707,7 @@ def _resolve_vcf_midsv_tags(
 ) -> list[str]:
     """Choose the MIDSV tokens that should be used for VCF export."""
     allele_name = _extract_allele_name(consensus_key)
-    if control_sequence and _is_inversion_in_control_coordinates(consensus_midsv_tags, control_sequence):
+    if control_sequence and _is_described_on_control(consensus_midsv_tags, control_sequence):
         return _restore_control_bases_in_inversion(consensus_midsv_tags, control_sequence)
 
     if not _should_align_to_control(allele_name) or not control_sequence:

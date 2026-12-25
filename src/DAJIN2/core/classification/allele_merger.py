@@ -46,23 +46,14 @@ def split_major_minor_alleles(
     return score_on_major_alleles, score_on_minor_alleles
 
 
-def extract_most_major_allele(major_alleles: dict[str, int]) -> str:
-    return max(major_alleles, key=lambda x: major_alleles[x])
+def exclude_minor_allele_records(score_of_minor_alleles: list[dict]) -> list[dict]:
+    """
+    Exclude the records on minor alleles so that each read is assigned to its next best allele.
 
-
-def replace_negative_inf_with_most_major_allele(
-    score_of_minor_alleles: list[dict], all_allele_counts: dict[str, int]
-) -> list[dict]:
-    if not score_of_minor_alleles:
-        return []
-
-    most_major_allele = extract_most_major_allele(all_allele_counts)
-    replaced_scores = []
-    for s in score_of_minor_alleles:
-        if s["SCORE"] == float("-inf"):
-            s = {**s, "ALLELE": most_major_allele}
-        replaced_scores.append(s)
-    return replaced_scores
+    Reads aligned only to minor alleles are excluded entirely. They cannot be relabeled as another allele
+    because their MIDSV describes the minor allele, whose length differs.
+    """
+    return [score for score in score_of_minor_alleles if score["SCORE"] != float("-inf")]
 
 
 def merge_minor_alleles(score_of_each_alleles: list[dict], threshold: int = 5) -> list[dict]:
@@ -91,6 +82,4 @@ def merge_minor_alleles(score_of_each_alleles: list[dict], threshold: int = 5) -
         allele_counts = count_allele_with_max_score(score_of_minor_alleles)
         new_major_allele |= extract_major_alleles(allele_counts, threshold)
 
-    score_of_minor_alleles = replace_negative_inf_with_most_major_allele(score_of_minor_alleles, all_allele_counts)
-
-    return score_of_alleles_merged + score_of_minor_alleles
+    return score_of_alleles_merged + exclude_minor_allele_records(score_of_minor_alleles)

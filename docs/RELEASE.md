@@ -12,6 +12,23 @@
 
 <!-- ############################################################# # -->
 
+# v0.9.5 (2026-12-25)
+
+> [!IMPORTANT]
+> **VCF files from v0.9.4 can lack large deletions.** Please re-run analyses if you use VCF files from v0.9.4. Allele percentages, FASTA, HTML, and BAM files are not affected by this problem.
+
+## 🐛 Bug Fixes
+
+- Fix large deletions missing from VCF files when the sequence on one side of the deletion is short. This was introduced in v0.9.4.
+  In v0.9.3 and earlier, these deletions were reported with a wrong start or end position.
+  Alleles predicted by DAJIN2 are now exported from their annotation on the control, without being aligned again.
+
+- Fix deleted bases being lost from the consensus when they immediately follow an insertion of a predicted insertion allele. The analysis stopped with an `IndexError` when the deletion continued to the end of the sequence.
+
+- Exclude reads that align only to minor alleles (fewer than 5 reads) instead of assigning them to the most frequent allele with the alignment of another allele. This does not apply when `--no-filter` is used.
+
+---
+
 # v0.9.4 (2026-12-25)
 
 > [!IMPORTANT]

@@ -42,25 +42,15 @@ def annotate_sv_allele(cons_midsv_tag: list[str], sv_midsv_tag: list[str]) -> li
                     insertions.append(f"+{cons_tag[-1]}")
 
                 elif cons_tag.startswith("+"):
-                    ins_tag = "|".join(cons_tag.split("|")[:-1])
-                    last_tag = cons_tag.split("|")[-1]
-                    if last_tag.startswith("-"):
-                        last_tag = ""
-                    else:
-                        last_tag = f"+{last_tag[-1]}"
-                    insertions.append("|".join([ins_tag, last_tag]))
-                elif cons_tag.startswith("-"):
-                    pass
+                    *inserted_tags, last_tag = cons_tag.split("|")
+                    insertions.extend(inserted_tags)
+                    if not last_tag.startswith("-"):
+                        insertions.append(f"+{last_tag[-1]}")
 
                 idx_insertion += 1
 
-            # Skip when last_tag is missing
-            while cons_midsv_tag[idx_insertion].startswith("-"):
-                num_insertion += 1
-                idx_insertion += 1
-
-            insertions = f"{'|'.join(insertions)}|{cons_midsv_tag[idx_insertion]}"
-            cons_midsv_tag_with_sv_tag.append(insertions)
+            # The base following the insertion can itself be deleted (e.g. "+C|+C|-G")
+            cons_midsv_tag_with_sv_tag.append("|".join([*insertions, cons_midsv_tag[idx_insertion]]))
 
             num_insertion += sv_tag.count("|")
             idx += 1

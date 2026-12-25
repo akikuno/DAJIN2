@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 import sys
 import types
 from pathlib import Path
@@ -209,3 +210,49 @@ def test_deletion_from_first_base_has_unknown_preceding_base():
     records = report.vcf_exporter._midsv_to_vcf_records(["-A", "=C"], "chr1", 0, "allele01", 50)
 
     assert [(r["POS"], r["REF"], r["INFO"]["END"]) for r in records] == [(0, "N", 1)]
+
+
+def _write_control(tmp_path, sequence: str) -> None:
+    path_fasta = tmp_path / "sample" / "fasta" / f"{to_allele_key('control')}.fasta"
+    path_fasta.parent.mkdir(parents=True)
+    path_fasta.write_text(f">control\n{sequence}\n")
+
+
+def _export_records(tmp_path, allele: str, midsv_tags: list[str]) -> list[tuple[str, str, str]]:
+    """Return (POS, ALT, END) of the exported records."""
+    report.vcf_exporter.export_to_vcf(tmp_path, "sample", None, {f"allele01|{allele}|indels|100%": midsv_tags})
+    path_vcf = next((tmp_path / "report" / "VCF" / "sample").glob("*.vcf"))
+    records = [line.split("\t") for line in path_vcf.read_text().splitlines() if not line.startswith("#")]
+    return [(r[1], r[4], r[7].split("END=")[1].split(";")[0]) for r in records]
+
+
+def test_export_to_vcf_reports_predicted_deletion_with_short_flank(tmp_path):
+    control = "".join(random.Random(1).choices("ACGT", k=3800))
+    _write_control(tmp_path, control)
+    midsv_tags = [f"-{base}" if 40 <= i < 3300 else f"={base}" for i, base in enumerate(control)]
+
+    assert _export_records(tmp_path, "deletion01", midsv_tags) == [("40", "<DEL>", "3300")]
+
+
+def test_export_to_vcf_reports_user_defined_deletion_with_split_alignment(tmp_path):
+    """The left flank is aligned separately from the right flank, and not at all by map-ont."""
+    control = "".join(random.Random(1).choices("ACGT", k=3800))
+    _write_control(tmp_path, control)
+    # The bases on both sides of the junction must differ so that the position is unique.
+    start = next(i for i in range(365, 400) if control[i] != control[i + 2660] and control[i - 1] != control[i + 2659])
+    allele = control[:start] + control[start + 2660 :]
+
+    records = _export_records(tmp_path, "knockout", [f"={base}" for base in allele])
+
+    assert records == [(str(start), "<DEL>", str(start + 2660))]
+
+
+def test_export_to_vcf_does_not_hide_unaligned_end_of_sequenced_allele(tmp_path):
+    rng = random.Random(1)
+    control = "".join(rng.choices("ACGT", k=3000))
+    _write_control(tmp_path, control)
+    allele = "".join(rng.choices("ACGT", k=30)) + control[1000:]
+
+    records = _export_records(tmp_path, "knockout", [f"={base}" for base in allele])
+
+    assert ("0", "<DEL>", "1000") in records
