@@ -85,6 +85,14 @@ def add_undetermined_reads(results_summary: list[dict[str, str]], directory: Pat
     return results_summary
 
 
+def add_reliability(results_summary: list[dict[str, str]], directory: Path) -> list[dict[str, str]]:
+    """Add the indicators to judge whether each allele really exists in the sample."""
+    for row in results_summary:
+        reliability = fileio.load_pickle(Path(directory, row["Sample"], "consensus", "reliability.pickle"))
+        row.update(reliability[row["Label"]])
+    return results_summary
+
+
 def add_allele_type(results_summary: list[dict[str, str]]) -> list[dict[str, str]]:
     for row in results_summary:
         row["Allele type"] = format_allele_type_label(row.get("Allele", ""), row.get("Type", ""))
@@ -352,6 +360,7 @@ def report(NAME: str) -> None:
 
     results_all = extract_all_info(Path(TEMP_ROOT_DIR, NAME, "result"))
     results_summary = summarize_info(results_all)
+    results_summary = add_reliability(results_summary, Path(TEMP_ROOT_DIR, NAME))
     results_summary = add_undetermined_reads(results_summary, Path(TEMP_ROOT_DIR, NAME))
 
     # Write to Excel

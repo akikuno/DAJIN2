@@ -486,6 +486,11 @@ read_summary.xlsx lists the read counts and proportions for each allele.
 The stacked bar chart in the report is a visualization of `read_summary.xlsx`.  
 Use it as a reference when preparing figures for publications.
 
+The following columns help to judge whether an allele, especially a minor one, really exists in the sample.  
+
+- **Percent of full-length reads**: the percentage of the reads that reach within 50 bases of both ends of the allele. In PCR amplicon sequencing, a much lower percentage than those of the other alleles suggests that the allele is derived from fragments of reads. This column is not informative for samples that are not amplified by PCR.  
+- **Possible sequencing errors of**: a more abundant allele (10 times or more) from which the allele differs by only one or two bases. Sequencing errors in the reads of the abundant allele can be reported as such an allele. True mutations can also be similar to each other, so please check the BAM files.  
+
 ## 3. BAM and VCF
 
 The BAM and VCF directories contain BAM and VCF files classified by allele.  
