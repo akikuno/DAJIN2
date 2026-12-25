@@ -62,7 +62,7 @@ This reflects the tool’s design philosophy: comprehensive detection of both in
 
 ### Software
 
-- Python 3.10-3.12
+- Python 3.11-3.13
 - Unix-based environment (Linux, macOS, WSL2, etc.)
 
 >[!IMPORTANT]

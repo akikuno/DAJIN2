@@ -27,7 +27,7 @@ body:
               Optional: The environment information.
               Example:
               OS: WSL (Ubuntu 22.04)
-              Python version: 3.10.15
+              Python version: 3.12.11
           value: |
               OS:
               Python version:

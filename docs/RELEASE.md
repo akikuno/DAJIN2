@@ -21,6 +21,10 @@
 >
 > **`POS` of `<DEL>` and `<INV>` in VCF files is now one base smaller** to follow the VCF specification (see below). Do not mix VCF files from different versions.
 
+## 💥 Breaking
+
+- Support Python 3.11-3.13. Python 3.10 is no longer supported because it reached end-of-life in October 2026.
+
 ## 🐛 Bug Fixes
 
 - Fix a bug introduced in v0.8.0 that could assign reads to the wrong allele. In particular, wild-type reads could be reported as a large deletion allele.

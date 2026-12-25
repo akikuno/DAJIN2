@@ -27,17 +27,21 @@ include = [
 ]
 
 [tool.poetry.dependencies]
-# Specify 3.10–3.12 due to dependencies on mappy and pysam
+# Specify 3.11–3.13 due to dependencies on mappy and pysam
 # mappy: https://anaconda.org/bioconda/mappy/files
 # pysam: https://anaconda.org/bioconda/pysam/files
-python = ">=3.10,<3.13"
+python = ">=3.11,<3.14"
 
 # Bioinformatics
 mappy = ">=2.24,<3.0.0"
 pysam = ">=0.21.0,<1.0.0"
 
 # Core dependencies
-numpy = ">=1.24.0,<2.0.0"
+# NumPy 1.x does not provide wheels for Python 3.13
+numpy = [
+    { version = ">=1.24.0,<2.0.0", python = "<3.13" },
+    { version = ">=2.1.0,<3.0.0", python = ">=3.13" },
+]
 pandas = ">=2.1.0,<3.0.0"
 scipy = ">=1.10.0,<2.0.0"
 plotly = ">=5.19.0,<6.0.0"
