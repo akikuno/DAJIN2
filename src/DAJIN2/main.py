@@ -153,10 +153,8 @@ def run_DAJIN2(
             args["no_filter"] = no_filter  # Add no_filter to each args dict
             contents.append(args)
 
-    # Return a list of unique dictionaries
-    contents_unique = [dict(item) for item in {frozenset(d.items()) for d in contents}]
-
-    contents_unique.sort(key=lambda x: x["sample"])
+    # Analyze each directory once, even if the notations of the other columns (e.g., BED file paths) are different
+    contents_unique = sorted({args["sample"]: args for args in contents}.values(), key=lambda x: x["sample"])
 
     if is_control:
         multiprocess.run(core.execute_control, contents_unique, num_workers, progress_queue=progress_queue)

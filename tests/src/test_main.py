@@ -184,3 +184,13 @@ def test_the_same_genome_coordinates_are_accepted(tmp_path, monkeypatch):
     (tmp_path / "left.bed").write_text("chr1\t0\t4\tmm39\t1000\t+\n")
     jobs = _run_batch_without_analysis(tmp_path, monkeypatch, ["A,ctrl,a,n,,left.bed", "B,ctrl,a,n,,left.bed"])
     assert sorted(jobs) == [("A", "ctrl"), ("B", "ctrl"), ("ctrl", "ctrl")]
+
+
+def test_control_is_analyzed_once_when_notations_of_bed_files_are_different(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for bed in ("left.bed", "copy.bed"):
+        (tmp_path / bed).write_text("chr1\t0\t4\tmm39\t1000\t+\n")
+    rows = ["A,ctrl,a,n,,left.bed", "B,ctrl,a,n,,./left.bed", "C,ctrl,a,n,,copy.bed", "D,ctrl2,a,n,mm39,left.bed"]
+    jobs = _run_batch_without_analysis(tmp_path, monkeypatch, rows)
+    # Analyzing the same control in parallel would write the same intermediate files at the same time
+    assert [sample for sample, _ in jobs] == ["ctrl", "ctrl2", "A", "B", "C", "D"]
