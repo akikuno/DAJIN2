@@ -50,10 +50,15 @@ def test_call_percentage_retains_inversion_at_sequence_errors():
     ]
 
 
-def _adopt(reads: list[str], mutation_loci: list[set[str]], mutation_loci_cluster: list[set[str]]) -> list[str]:
+def _adopt(
+    reads: list[str],
+    mutation_loci: list[set[str]],
+    mutation_loci_cluster: list[set[str]],
+    control_percentages: tuple[float, ...] = (0, 0, 0, 0, 0),
+) -> list[str]:
     midsv_tags = [read.split(",") for read in reads]
     cons_percentage = call_percentage(midsv_tags, mutation_loci_cluster, "ATCAG")
-    adopted = adopt_most_common_combination(cons_percentage, midsv_tags, mutation_loci)
+    adopted = adopt_most_common_combination(cons_percentage, midsv_tags, mutation_loci, control_percentages)
     return [max(percentages, key=percentages.get) for percentages in adopted]
 
 
@@ -84,3 +89,18 @@ def test_mutations_are_adopted_when_they_are_as_common_as_the_original_base():
     assert _adopt(reads, mutation_loci, mutation_loci) == ["=A", "=T", "*CA", "=A", "=G"]
     # The original base in half of the reads is not changed
     assert _adopt(reads[:8], mutation_loci, mutation_loci) == ["=A", "=T", "=C", "=A", "=G"]
+
+
+def test_errors_as_frequent_as_in_the_control_are_not_adopted():
+    """Most of the reads have a deletion in a homopolymer, but so do the control reads."""
+    reads = ["=A,-T,=C,=A,=G"] * 6 + ["=A,=T,=C,=A,=G"] * 4
+    mutation_loci = [set(), {"-"}, set(), set(), set()]
+    assert _adopt(reads, mutation_loci, [set()] * 5, (0, 55, 0, 0, 0)) == ["=A", "=T", "=C", "=A", "=G"]
+    assert _adopt(reads, mutation_loci, [set()] * 5, (0, 5, 0, 0, 0)) == ["=A", "-T", "=C", "=A", "=G"]
+
+
+def test_consensus_with_mutations_is_not_changed():
+    """The cluster has a substitution, and the reads have different deletions. No reads have only a part of them."""
+    reads = ["=A,*TG,-C,-A,=G"] * 4 + ["=A,*TG,=C,-A,-G"] * 3 + ["=A,*TG,=C,=A,=G"] * 3
+    mutation_loci = [set(), {"*"}, {"-"}, {"-"}, {"-"}]
+    assert _adopt(reads, mutation_loci, [set(), {"*"}, set(), set(), set()]) == ["=A", "*TG", "=C", "=A", "=G"]

@@ -73,21 +73,41 @@ def call_percentage(
     return adjust_to_100_percent(cons_percentage)
 
 
+# Mutations are regarded as sequencing errors unless they are more frequent than this multiple of those in the control
+MIN_RATIO_TO_CONTROL = 2
+
+
 def adopt_most_common_combination(
-    cons_percentage: list[dict[str, float]], midsv_tags: list[list[str]], mutation_loci: list[set[str]]
+    cons_percentage: list[dict[str, float]],
+    midsv_tags: list[list[str]],
+    mutation_loci: list[set[str]],
+    control_percentages: list[float],
 ) -> list[dict[str, float]]:
     """
-    Replace the tags with those of the most common reads when the combination of the most frequent tags is not more common.
+    Replace the tags with those of the most common reads when the consensus has no mutations but few reads support it.
 
     Reads with different sequencing errors at the substitutions can form a cluster. No tag is found in half of the reads,
     and the errors are regarded as the original bases, so that the cluster would be reported as an allele without the
     substitutions, although no reads have such a sequence. `mutation_loci` are the loci at which the sample has mutations.
+
+    `control_percentages` are the percentages of the control reads with any mutations at each locus. Loci at which the
+    control reads have mutations as often are not used, because most of the reads can have the same errors there.
     """
     consensus = [max(percentages, key=percentages.get) for percentages in cons_percentage]
+    # Reads with different large mutations can be mixed in an allele with mutations. Their tags must not be combined
+    if not all(tag.startswith("=") for tag in consensus):
+        return cons_percentage
+
+    def is_explained_by_control(i: int) -> bool:
+        num_mutated = sum(tags[i][0] in "+-*" for tags in midsv_tags)
+        return num_mutated / len(midsv_tags) * 100 <= control_percentages[i] * MIN_RATIO_TO_CONTROL
+
     loci = [
         i
         for i, mutations in enumerate(mutation_loci)
-        if mutations and sum(tags[i] == consensus[i] for tags in midsv_tags) < len(midsv_tags) / 2
+        if mutations
+        and sum(tags[i] == consensus[i] for tags in midsv_tags) < len(midsv_tags) / 2
+        and not is_explained_by_control(i)
     ]
     combinations = Counter(tuple(tags[i] for i in loci) for tags in midsv_tags)
     combinations = {tags: count for tags, count in combinations.items() if not any(is_n_tag(tag) for tag in tags)}
@@ -128,8 +148,10 @@ def call_consensus(
         midsv_tags = [cs["MIDSV"].split(",") for cs in clust]
         cons_percentage = call_percentage(midsv_tags, cons_mutation_loci, sequence)
         path_mutation_loci = Path(tempdir, sample_name, "mutation_loci", allele_key, "mutation_loci.pickle")
+        indels_control = fileio.load_pickle(Path(path_consensus, "normalized_control.pickle"))
+        control_percentages = [sum(percentages) for percentages in zip(*(indels_control[mut] for mut in "+-*"))]
         cons_percentage = adopt_most_common_combination(
-            cons_percentage, midsv_tags, fileio.load_pickle(path_mutation_loci)
+            cons_percentage, midsv_tags, fileio.load_pickle(path_mutation_loci), control_percentages
         )
 
         cons_midsv_tag = [max(cons, key=cons.get) for cons in cons_percentage]
