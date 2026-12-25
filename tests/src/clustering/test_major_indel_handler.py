@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import Counter
 
 from DAJIN2.core.clustering.major_indel_handler import (
-    correct_errors_around_major_indels,
+    correct_errors_around_major_mutations,
     differs_in_homopolymer,
     extract_regions,
     find_replacements,
@@ -28,6 +28,10 @@ def _reads(*patterns: tuple[int, dict[int, str]]) -> list[dict]:
     ]
 
 
+def correct_errors(reads: list[dict]) -> list[dict]:
+    return correct_errors_around_major_mutations(reads, extract_regions(reads, COUNT_CONTROL), CONTROL)
+
+
 def test_regions_are_limited_to_indels_shared_by_many_reads():
     reads = _reads((50, _deletions(20, 21)), (45, {}), (5, _deletions(5)))
     assert extract_regions(reads, COUNT_CONTROL) == [(10, 32)]
@@ -40,7 +44,7 @@ def test_rare_errors_around_a_major_deletion_are_corrected():
     major = _deletions(18, 19, 20)
     divided = _deletions(17, 19, 20) | {21: "*GC"}
     reads = _reads((200, major), (2, divided))
-    corrected = correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL)
+    corrected = correct_errors(reads)
 
     assert {read["MIDSV"] for read in corrected} == {_tags(major)}
     assert [read["QNAME"] for read in corrected] == [read["QNAME"] for read in reads]
@@ -51,28 +55,28 @@ def test_minor_alleles_and_the_control_sequence_are_kept():
     major = _deletions(18, 19, 20)
     minor = _deletions(18, 19, 20, 21)
     reads = _reads((200, major), (10, minor), (2, {}))
-    corrected = correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL)
+    corrected = correct_errors(reads)
     assert Counter(read["MIDSV"] for read in corrected) == {_tags(major): 200, _tags(minor): 10, _tags({}): 2}
 
 
 def test_unedited_reads_are_kept_when_they_differ_by_one_base():
     reads = _reads((1, {15: "=N"}), (200, _deletions(18)), (2, {}))
-    assert correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL) == reads
+    assert correct_errors(reads) == reads
 
 
 def test_bases_outside_the_region_are_not_modified():
     reads = _reads((200, _deletions(18)), (2, _deletions(18) | {0: "*GA", LENGTH - 1: "-A"}))
-    assert correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL) == reads
+    assert correct_errors(reads) == reads
 
 
 def test_reads_with_unknown_or_inverted_bases_are_not_modified():
     reads = _reads((200, _deletions(18)), (2, {15: "=N"}), (2, {15: "=a"}))
-    assert correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL) == reads
+    assert correct_errors(reads) == reads
 
 
 def test_reads_without_major_indels_are_returned_as_they_are():
     reads = _reads((95, {}), (5, _deletions(18)))
-    assert correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL) is reads
+    assert correct_errors(reads) is reads
 
 
 def test_lengths_of_homopolymers():
@@ -109,4 +113,22 @@ def test_minor_alleles_with_diverse_errors_are_kept():
     major, minor = _deletions(18, 19, 20), _deletions(18, 19, 20) | {23: "*AC"}
     errors = [minor | {i: f"-{CONTROL[i]}"} for i in (11, 14, 27, 29, 30)]
     reads = _reads((180, major), *((4, changes) for changes in errors))
-    assert correct_errors_around_major_indels(reads, COUNT_CONTROL, CONTROL) == reads
+    assert correct_errors(reads) == reads
+
+
+def test_regions_include_substitutions_only_when_they_are_close_to_each_other():
+    assert extract_regions(_reads((100, {20: "*TA", 21: "*CG"})), COUNT_CONTROL) == [(10, 32)]
+    assert extract_regions(_reads((100, {15: "*AT", 21: "*CG"})), COUNT_CONTROL) == []
+    assert extract_regions(_reads((90, {20: "*TA"}), (10, {20: "*TA", 21: "*CG"})), COUNT_CONTROL) == []
+
+
+def test_errors_at_substitutions_of_a_codon_are_corrected():
+    codon = {18: "*TG", 19: "*CA", 20: "*AC"}
+    lost = {18: "*TA", 19: "=C", 20: "-A"}  # A base of the substituted codon is lost
+    partial = {18: "*TG", 19: "*CA"}
+    reads = _reads((180, codon), (4, lost), (2, {}))
+    corrected = correct_errors(reads)
+    assert Counter(read["MIDSV"] for read in corrected) == {_tags(codon): 184, _tags({}): 2}
+    # Frequent alleles with a part of the substitutions are kept
+    reads = _reads((180, codon), (20, partial))
+    assert correct_errors(reads) == reads

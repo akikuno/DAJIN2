@@ -9,15 +9,17 @@ from DAJIN2.utils.midsv_handler import convert_midsvs_to_sequence, is_inversion_
 
 """
 Sequencing errors near an insertion or a deletion shared by many reads change its alignment (e.g. one deletion is
-divided into two), and the reads would be reported as other alleles.
+divided into two), and the reads would be reported as other alleles. The same applies to substitutions close to each
+other, such as those of a codon.
 
 Such errors are diverse, whereas the reads of an allele share the same sequence. Therefore, infrequent sequences around
-the insertion or deletion are replaced with a similar and much more frequent sequence.
+the mutations are replaced with a similar and much more frequent sequence.
 The sequence without mutations is not replaced, because it can be derived from unedited reads.
 """
 
-MIN_PERCENT_OF_MAJOR_INDELS = 20
-NUM_BASES_AROUND_INDELS = 10
+MIN_PERCENT_OF_MAJOR_MUTATIONS = 20
+MAX_DISTANCE_OF_SUBSTITUTIONS = 5
+NUM_BASES_AROUND_MUTATIONS = 10
 MAX_LENGTH_OF_REGION = 100
 MAX_DISTANCE = 2
 MAX_RATIO_OF_ERRORS = 0.03
@@ -26,28 +28,42 @@ MIN_LENGTH_OF_HOMOPOLYMER = 3
 MIN_RATIO_OF_SUPPORTED_MUTATIONS = 0.05  # The sum of the reads that have the mutation and any other errors
 
 
-def count_indels(reads: list[dict]) -> tuple[Counter, Counter]:
-    """Return the numbers of reads with an insertion or a deletion, and with an unknown base at each locus."""
-    indels, unknowns = Counter(), Counter()
+def count_differences(reads: list[dict]) -> tuple[Counter, Counter, Counter]:
+    """Return the numbers of reads with an indel, a substitution, and an unknown base at each locus."""
+    indels, substitutions, unknowns = Counter(), Counter(), Counter()
     for read in reads:
         # Most of the tags are matches (`=A`)
         differences = [(i, tag) for i, tag in enumerate(read["MIDSV"].split(",")) if tag[0] != "=" or tag[1] in "Nn"]
         indels.update(i for i, tag in differences if tag[0] in "+-")
+        substitutions.update(i for i, tag in differences if tag[0] == "*")
         unknowns.update(i for i, tag in differences if tag[0] == "=")
-    return indels, unknowns
+    return indels, substitutions, unknowns
 
 
 def extract_regions(reads: list[dict], count_control: dict[str, list[int]]) -> list[tuple[int, int]]:
-    """Return regions [start, end) around the insertions and deletions that many reads have but the control does not."""
-    indels, unknowns = count_indels(reads)
+    """
+    Return regions [start, end) around the major mutations, which many reads have but the control does not.
+
+    The mutations are insertions, deletions, and substitutions close to each other. A single substitution is not included.
+    """
+    indels, substitutions, unknowns = count_differences(reads)
     length = len(count_control["="])
-    regions = []
-    for i in sorted(indels):
+
+    def is_major(i: int, num_reads: int, mutations: str) -> bool:
         coverage_control = sum(count_control[key][i] for key in ("=", "+", "-", "*"))
-        percent_control = (count_control["+"][i] + count_control["-"][i]) / max(1, coverage_control) * 100
-        if indels[i] / (len(reads) - unknowns[i]) * 100 - percent_control < MIN_PERCENT_OF_MAJOR_INDELS:
-            continue
-        start, end = max(0, i - NUM_BASES_AROUND_INDELS), min(length, i + NUM_BASES_AROUND_INDELS + 1)
+        percent_control = sum(count_control[key][i] for key in mutations) / max(1, coverage_control) * 100
+        percent = num_reads / max(1, len(reads) - unknowns[i]) * 100
+        return percent - percent_control >= MIN_PERCENT_OF_MAJOR_MUTATIONS
+
+    loci = {i for i, count in indels.items() if is_major(i, count, "+-")}
+    loci_substitutions = sorted(i for i, count in substitutions.items() if is_major(i, count, "*"))
+    for i, j in zip(loci_substitutions, loci_substitutions[1:]):
+        if j - i <= MAX_DISTANCE_OF_SUBSTITUTIONS:
+            loci |= {i, j}
+
+    regions = []
+    for i in sorted(loci):
+        start, end = max(0, i - NUM_BASES_AROUND_MUTATIONS), min(length, i + NUM_BASES_AROUND_MUTATIONS + 1)
         if regions and start <= regions[-1][1]:
             regions[-1] = (regions[-1][0], end)
         else:
@@ -149,11 +165,10 @@ def correct_alignments(alignments: list[tuple[str, ...]], sequence_reference: st
     return [corrected.get(tags, tags) for tags in alignments]
 
 
-def correct_errors_around_major_indels(
-    reads: list[dict], count_control: dict[str, list[int]], sequence_reference: str
+def correct_errors_around_major_mutations(
+    reads: list[dict], regions: list[tuple[int, int]], sequence_reference: str
 ) -> list[dict]:
-    """Correct the MIDSV tags around major insertions and deletions. The input reads are not modified."""
-    regions = extract_regions(reads, count_control)
+    """Correct the MIDSV tags around major mutations. The input reads are not modified."""
     if not regions:
         return reads
 

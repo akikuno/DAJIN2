@@ -76,6 +76,17 @@ def build_cases(rng: random.Random) -> dict[str, Case]:
         "known_substitution_with_deletion": mix(
             {"target": (target, 5), "target_deletion": (target[:1210] + target[1211:], 40)}, {"target": target}
         ),
+        "homozygous_codon": mix({"codon": (substitute(control, [1203, 1204, 1205]), 100)}),
+        # The correction of sequencing errors must not remove minor alleles similar to a major one
+        "minor_deletion_near_substitution": mix(
+            {
+                "substitution": (substitute(control, [1203]), 88),
+                "substitution_deletion": (substitute(control, [1203])[:1206] + control[1207:], 12),
+            }
+        ),
+        "minor_substitution_near_deletion": mix(
+            {"deletion5": (small_deletion, 88), "deletion5_substitution": (substitute(small_deletion, [1210]), 12)}
+        ),
     }
 
 

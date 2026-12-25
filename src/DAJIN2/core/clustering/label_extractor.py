@@ -7,7 +7,7 @@ from pathlib import Path
 
 from DAJIN2.core.clustering.clustering import return_labels
 from DAJIN2.core.clustering.label_updator import relabel_with_consective_order
-from DAJIN2.core.clustering.major_indel_handler import correct_errors_around_major_indels
+from DAJIN2.core.clustering.major_indel_handler import correct_errors_around_major_mutations, extract_regions
 from DAJIN2.core.clustering.score_handler import annotate_score, make_score
 from DAJIN2.core.clustering.strand_bias_handler import count_strand_distribution
 from DAJIN2.core.clustering.substituted_loci_handler import (
@@ -114,11 +114,15 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
         unique_id = str(uuid.uuid4())
         path_sample = Path(TEMPDIR, SAMPLE_NAME, "clustering", f"tmp_{allele_key}_{unique_id}.jsonl")
         count_control = fileio.load_pickle(path_count_control)
-        reads = realign_around_substitutions(reads, mutation_loci, count_control, sequence)
-        errors = extract_errors_at_substitutions(reads, mutation_loci, count_control, sequence)
+        # Substitutions near other major mutations are corrected together with them, and the others one by one
+        regions = extract_regions(reads, count_control)
+        reads = correct_errors_around_major_mutations(reads, regions, sequence)
+        loci_in_regions = {i for start, end in regions for i in range(start, end)}
+        isolated_loci = [set() if i in loci_in_regions else m for i, m in enumerate(mutation_loci)]
+        reads = realign_around_substitutions(reads, isolated_loci, count_control, sequence)
+        errors = extract_errors_at_substitutions(reads, isolated_loci, count_control, sequence)
         reads_corrected = restore_substitutions(reads, errors)
-        reads_corrected = restore_reversions(reads_corrected, mutation_loci, error_rates)
-        reads_corrected = correct_errors_around_major_indels(reads_corrected, count_control, sequence)
+        reads_corrected = restore_reversions(reads_corrected, isolated_loci, error_rates)
         fileio.write_jsonl(data=reads_corrected, file_path=path_sample)
 
         # Calculate scores to temporary files
