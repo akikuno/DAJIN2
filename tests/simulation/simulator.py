@@ -94,7 +94,8 @@ def add_sequencing_errors(rng: random.Random, sequence: str, error_rate: float) 
     """Introduce errors at the given rate. Deletions are three times more frequent within homopolymers."""
     bases = []
     for i, base in enumerate(sequence):
-        is_homopolymer = sequence[i : i + 3] == base * 3 or sequence[max(0, i - 2) : i + 1] == base * 3
+        # Every triplet in this window contains i, including the one centered on i.
+        is_homopolymer = base * 3 in sequence[max(0, i - 2) : i + 3]
         rate_deletion = error_rate / 3 * (3 if is_homopolymer else 1)
         value = rng.random()
         if value < rate_deletion:
