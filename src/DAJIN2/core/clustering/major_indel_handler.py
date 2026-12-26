@@ -29,6 +29,7 @@ MAX_DISTANCE = 2
 MAX_RATIO_OF_ERRORS = 0.03
 MAX_RATIO_OF_LOST_BASES = 0.5  # Homopolymers whose bases are lost more frequently are regarded as mutations
 MIN_LENGTH_OF_HOMOPOLYMER = 3
+MIN_LENGTH_OF_REPEATED_BASES = 2
 MAX_RATIO_OF_OTHER_ERRORS = 0.1  # The other errors of the reads that have a mutation, relative to the length
 MIN_RATIO_OF_SUPPORTED_MUTATIONS = 0.05  # The sum of the reads that have the mutation and any other errors
 
@@ -89,7 +90,7 @@ def find_misread_homopolymer(sequence: str, other: str) -> tuple[str, int] | Non
     if len(differences) != 1:
         return None
     base, length_other, length = differences[0]
-    if length != length_other - 1 or length_other < MIN_LENGTH_OF_HOMOPOLYMER:
+    if length != length_other - 1 or length_other < MIN_LENGTH_OF_REPEATED_BASES:
         return None
     return base, length_other
 
@@ -223,16 +224,18 @@ def is_misread(
     """
     Return True when the sequence is so infrequent that it can be derived from the other by errors.
 
-    In long regions, only a small part of the reads have no other errors, and their numbers vary by chance. The loss of a
-    base in a homopolymer is therefore evaluated together with the reads that have other errors.
+    In long regions, only a small part of the reads have no other errors, and their numbers vary by chance. Therefore, the
+    reads that have other errors are also counted.
     """
     if counts[sequence] < counts[other] * MAX_RATIO_OF_ERRORS:
+        return True
+    num_sequence, num_other = count_nearest_reads(sequence, other, sequence_reference, counts)
+    if num_sequence < num_other * MAX_RATIO_OF_ERRORS:
         return True
     homopolymer = find_misread_homopolymer(sequence, other)
     if homopolymer is None:
         return False
     loss_rate = max(MAX_RATIO_OF_ERRORS, estimate_loss_rate(loss_rates, *homopolymer))
-    num_sequence, num_other = count_nearest_reads(sequence, other, sequence_reference, counts)
     return is_explained_by_errors(num_sequence, num_sequence + num_other, loss_rate)
 
 
@@ -279,8 +282,9 @@ def find_replacements(
         if len(nearest) != 1:
             continue
         if distances[nearest[0]] > MAX_DISTANCE:
+            min_count = max(counts[sequence] + 1, counts[nearest[0]] * MIN_RATIO_OF_SUPPORTED_MUTATIONS)
             frequent_sequences = [
-                other for other in ranked if counts[other] > counts[sequence] and other not in replacements
+                other for other in ranked if counts[other] >= min_count and other not in replacements
             ]
             if not has_scattered_errors(
                 sequence, nearest[0], distances[nearest[0]], [*frequent_sequences, sequence_reference]

@@ -262,5 +262,5 @@ def test_reads_with_three_or_more_scattered_errors_are_corrected():
     counts = Counter({LONG_REGION: 200, scattered: 2, block: 2})
     assert find_replacements(counts, "GACA", LOSS_RATES) == {scattered: LONG_REGION}
     # The reads can be derived from a minor allele that is as similar to them
-    counts += Counter({_add_errors(LONG_REGION, (4, 10, 18, 26, 33)): 5})
+    counts += Counter({_add_errors(LONG_REGION, (4, 10, 18, 26, 33)): 12})
     assert scattered not in find_replacements(counts, "GACA", LOSS_RATES)
