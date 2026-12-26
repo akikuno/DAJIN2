@@ -7,10 +7,10 @@ import pytest
 
 from DAJIN2.core.clustering.major_indel_handler import (
     correct_errors_around_major_mutations,
+    extract_larger_mutations,
     extract_regions,
     find_misread_homopolymer,
     find_replacements,
-    lose_one_more_base,
 )
 
 CONTROL = "GATCAGGCTAAGCTTACGTCAGTACCGGATACTGACTGCA"
@@ -368,12 +368,35 @@ def test_lost_bases_are_corrected_when_a_2base_deletion_is_infrequent_or_has_oth
     assert replacements.get(lost) == major
 
 
-@pytest.mark.parametrize(
-    "other, sequence, expected",
-    [("CTTTTG", "CTTTG", "CTTG"), ("CTT", "CT", "C"), ("TTG", "TG", "G"), ("ATTATT", "ATATT", "AATT")],
-)
-def test_lose_one_more_base(other, sequence, expected):
-    assert lose_one_more_base(sequence, other) == expected
+@pytest.mark.parametrize("minor", ["GATCAGCCTTTACGATCAG", "GATCAGCCTTTAACGATCAG", "GATCAGCTTTGACGATCAG"])
+@pytest.mark.parametrize("num_errors", [1, 3])
+def test_lost_bases_are_corrected_when_a_larger_mutation_includes_the_adjacent_base(minor, num_errors):
+    """The other mutations are deletions of TG and CT, and a deletion of T with a substitution of G."""
+    major = "GATCAGCCTTTTGACGATCAG"
+    lost, larger = major[:8] + major[9:], major[:8] + major[11:]
+    counts = Counter({major: 300, lost: 40 if num_errors == 1 else 34, larger: 238})
+    for i in range(num_errors):
+        counts[minor if num_errors == 1 else minor[: i + 1] + "T" + minor[i + 2 :]] += (
+            8 if num_errors == 1 else 15
+        ) // num_errors
+    complement = str.maketrans("ACGT", "TGCA")
+    counts_reversed = Counter({s.translate(complement)[::-1]: count for s, count in counts.items()})
+    replacements = find_replacements(counts, "GACA", {("T", 4): [0.0909] * 11})
+    replacements_reversed = find_replacements(counts_reversed, "TGTC", {("A", 4): [0.0909] * 11})
+    assert replacements.get(lost) == major
+    assert replacements_reversed.get(lost.translate(complement)[::-1]) == major.translate(complement)[::-1]
+
+
+@pytest.mark.parametrize("other, sequence", [("ACTTTTGA", "ACTTTGA"), ("CTTG", "CTG"), ("TTG", "TG"), ("CTT", "CT")])
+def test_extract_larger_mutations(other, sequence):
+    complement = str.maketrans("ACGT", "TGCA")
+    results = extract_larger_mutations(sequence, other)
+    results_reversed = extract_larger_mutations(
+        sequence.translate(complement)[::-1], other.translate(complement)[::-1]
+    )
+    assert set(results) == {s.translate(complement)[::-1] for s in results_reversed}
+    assert sequence.replace("T", "", 1) in results
+    assert not {sequence, other} & set(results)
 
 
 def test_replacements_do_not_depend_on_the_order_of_sequences_with_the_same_number_of_reads():

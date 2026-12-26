@@ -151,3 +151,42 @@ def test_tied_tags_do_not_depend_on_the_strand():
         prioritize_common_tags(cons_percentages, [cluster], [[{"*"}] * 4], "ACGT")
         results.append(call_sequence(cons_percentages[0]))
     assert results == ["AAGT", "ACTT"]
+
+
+def _call_consensus_of_tied_tags(reads, mutation_loci, sequence):
+    cluster = [{"MIDSV": midsv} for midsv in reads]
+    cons_percentages = [call_percentage([midsv.split(",") for midsv in reads], mutation_loci, sequence)]
+    prioritize_common_tags(cons_percentages, [cluster], [mutation_loci], sequence)
+    return call_sequence(cons_percentages[0])
+
+
+def test_tied_tags_are_consistent_with_the_untied_tags():
+    """The reads with C at the tied loci have C at the last locus, at which A is more frequent."""
+    reads = ["*GA,*GA,*GA"] * 4 + ["*GC,*GC,*GC"] * 4 + ["*GA,*GC,*GA", "*GC,*GA,*GA"]
+    for sequence in (reads, reads[::-1]):
+        assert _call_consensus_of_tied_tags(sequence, [{"*"}] * 3, "GGG") == "AAA"
+
+
+def test_mutations_that_differ_only_in_strand_do_not_depend_on_the_strand():
+    """AC and GT are the reverse complement of each other, so that only the surrounding sequence distinguishes them."""
+    forward = ["=A,*CA,*GC,=A"] * 4 + ["=A,*CG,*GT,=A"] * 4
+    reverse = ["=T,*CG,*GT,=T"] * 4 + ["=T,*CA,*GC,=T"] * 4
+    result = _call_consensus_of_tied_tags(forward, [{"*"}] * 4, "ACGA")
+    result_reversed = _call_consensus_of_tied_tags(reverse, [{"*"}] * 4, "TCGT")
+    assert result_reversed.translate(str.maketrans("ACGT", "TGCA"))[::-1] == result
+
+
+def test_tied_tags_prefer_a_read_supporting_all_majorities():
+    # Reads with T and G at the tied ends disagree at different internal loci.
+    reads = ["-T,*CA,*AG,*AC,*GT"] * 2 + ["=T,*CG,-A,*AC,=G", "=T,*CA,*AG,*AG,=G"]
+    for order in (reads, reads[::-1]):
+        assert _call_consensus_of_tied_tags(order, [{"*", "-"}] * 5, "TCAAG") == "AGCT"
+
+
+def test_unknown_base_does_not_count_as_support_for_a_majority():
+    reads = ["=A,=N", "=A,*CT", "*AG,=C", "*AG,=C"]
+    assert _call_consensus_of_tied_tags(reads, [{"*"}] * 2, "AC") == "GC"
+
+
+def test_mixed_unknown_bases_remain_unknown():
+    assert call_percentage([["=n"], ["=N"]], [set()], "A") == [{"=N": 100.0}]

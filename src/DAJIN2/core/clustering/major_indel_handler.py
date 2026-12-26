@@ -104,10 +104,24 @@ def find_misread_homopolymer(sequence: str, other: str) -> tuple[str, int] | Non
     return base, length_other
 
 
-def lose_one_more_base(sequence: str, other: str) -> str:
-    """Return the sequence that lost two bases of the homopolymer of `other`, from which `sequence` lost one base."""
-    end = len(commonprefix([sequence, other]))
-    return sequence[: end - 1] + sequence[end:]
+def extract_larger_mutations(sequence: str, other: str) -> list[str]:
+    """
+    Return the sequences with one more mutation in or next to the homopolymer of `other` that lost one base in `sequence`.
+
+    They are the loss of two bases, that of a base and its adjacent base, and that of a base with a substitution at the end
+    of the homopolymer or the adjacent base. Their reads do not indicate how many reads lost only one base.
+    """
+    end = len(commonprefix([sequence, other]))  # The base is regarded as lost from the end of the homopolymer
+    start = end
+    while start > 0 and sequence[start - 1] == other[end]:
+        start -= 1
+    # The homopolymer error model applies only from three bases.
+    # For shorter runs, keep the original comparison with a two-base loss.
+    if end - start + 1 < MIN_LENGTH_OF_HOMOPOLYMER:
+        return [sequence[:start] + sequence[start + 1 :]]
+    positions = {i for i in (start - 1, start, end - 1, end) if 0 <= i < len(sequence)}
+    mutated = {sequence[:i] + base + sequence[i + 1 :] for i in positions for base in ("", *"ACGT")}
+    return sorted(mutated - {sequence, other})
 
 
 def get_length_of_homopolymer(sequence: str, position: int, base: str) -> int:
@@ -194,8 +208,10 @@ def retain_supported_mutations(
                 if length:
                     is_of_allele |= distances_to_allele < distances_to_variant
             if length >= MIN_LENGTH_OF_REPEATED_BASES:
-                # The reads of an allele with a 2-base deletion can be divided into many sequences by their other errors
-                distances_to_larger = calc_distances(lose_one_more_base(variant, other), sequences, max_errors + 1)
+                # The reads of an allele with a larger mutation can be divided into many sequences by their other errors
+                distances_to_larger = calc_min_distances(
+                    extract_larger_mutations(variant, other), sequences, max_errors + 1
+                )
                 is_of_allele |= distances_to_larger < distances_to_variant
             supporting &= ~derived
             # The reads without the mutation are also counted with other errors, so that both numbers are comparable
@@ -222,6 +238,15 @@ def calc_distances(sequence: str, sequences: list[str], max_distance: int) -> np
     if not sequences:
         return np.zeros(0, dtype=np.int32)
     return cdist([sequence], sequences, scorer=Levenshtein.distance, score_cutoff=max_distance, dtype=np.int32)[0]
+
+
+def calc_min_distances(queries: list[str], sequences: list[str], max_distance: int) -> np.ndarray:
+    """Return the distances from each of the sequences to the nearest query."""
+    if not sequences:
+        return np.zeros(0, dtype=np.int32)
+    return cdist(queries, sequences, scorer=Levenshtein.distance, score_cutoff=max_distance, dtype=np.int32).min(
+        axis=0
+    )
 
 
 def extract_other_alleles(other: str, sequences: list[str], distances: np.ndarray, counts: Counter) -> list[str]:
@@ -284,6 +309,7 @@ def is_misread(
     counts: Counter,
     alleles: list[str],
     get_distances: Callable[[str], np.ndarray],
+    get_distances_to_larger: Callable[[str, str], np.ndarray],
     num_reads: np.ndarray,
     loss_rates: dict[tuple[str, int], list[float]],
 ) -> bool:
@@ -296,11 +322,11 @@ def is_misread(
     if counts[sequence] < counts[other] * MAX_RATIO_OF_ERRORS:
         return True
     homopolymer = find_misread_homopolymer(sequence, other)
+    distances_alleles = [get_distances(allele) for allele in alleles]
     if homopolymer is not None:
-        # The reads that lost two bases do not indicate how many reads lost one base
-        alleles = [*alleles, lose_one_more_base(sequence, other)]
+        distances_alleles.append(get_distances_to_larger(sequence, other))
     num_sequence, num_other = count_nearest_reads(
-        get_distances(sequence), get_distances(other), [get_distances(x) for x in alleles], num_reads, other
+        get_distances(sequence), get_distances(other), distances_alleles, num_reads, other
     )
     if num_sequence < num_other * MAX_RATIO_OF_ERRORS:
         return True
@@ -347,6 +373,9 @@ def find_replacements(
     def get_distances(sequence: str) -> np.ndarray:
         return calc_distances(sequence, ranked, max_distance)
 
+    def get_distances_to_larger(sequence: str, other: str) -> np.ndarray:
+        return calc_min_distances(extract_larger_mutations(sequence, other), ranked, max_distance)
+
     @cache
     def get_other_alleles(other: str) -> list[str]:
         return extract_other_alleles(other, ranked, get_distances(other), counts)
@@ -392,6 +421,7 @@ def find_replacements(
                     counts,
                     get_alleles_to_exclude(sequence, other),
                     get_distances,
+                    get_distances_to_larger,
                     num_reads,
                     loss_rates,
                 ):

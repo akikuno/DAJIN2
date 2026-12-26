@@ -257,6 +257,7 @@ def execute_sample(arguments: dict):
 
     labels = clustering.extract_labels(classif_sample, ARGS.tempdir, ARGS.sample_name, ARGS.control_name)
     clust_sample = clustering.add_labels(classif_sample, labels)
+    consensus.split_linked_variants(clust_sample)
     clust_sample = clustering.add_readnum(clust_sample)
     clust_sample = clustering.add_percent(clust_sample)
     clust_sample = clustering.update_labels(clust_sample)
@@ -280,8 +281,9 @@ def execute_sample(arguments: dict):
 
     consensus.cache_mutation_loci(ARGS, clust_downsampled, ARGS.no_filter)
 
+    mixed_labels = set()
     cons_percentages, cons_sequences, cons_midsv_tags, label_before_to_after = consensus.call_consensus(
-        ARGS.tempdir, ARGS.sample_name, ARGS.fasta_alleles, clust_downsampled
+        ARGS.tempdir, ARGS.sample_name, ARGS.fasta_alleles, clust_downsampled, mixed_labels=mixed_labels
     )
 
     map_label_name, map_name_allele = consensus.call_allele_name(cons_sequences, ARGS.fasta_alleles)
@@ -326,6 +328,11 @@ def execute_sample(arguments: dict):
             )
         ),
     )
+    mixed = {map_label_name[label_before_to_after[label]].split("|")[0].capitalize() for label in mixed_labels}
+    for name, indicators in reliability.items():
+        indicators["Consensus warning"] = (
+            "Possible mixed cluster or unresolved insertion. Check individual reads." if name in mixed else ""
+        )
     fileio.save_pickle(reliability, Path(ARGS.tempdir, ARGS.sample_name, "consensus", "reliability.pickle"))
 
     # FASTA
