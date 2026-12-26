@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from DAJIN2.core.preprocess.error_correction.strand_bias_handler import extract_sequence_errors_in_strand_biased_loci
+from DAJIN2.core.mutation.strand_bias_handler import extract_sequence_errors_in_strand_biased_loci
 from DAJIN2.utils import fileio
 
 ANOMAL_LOCI = [set(), {"*"}, set()]

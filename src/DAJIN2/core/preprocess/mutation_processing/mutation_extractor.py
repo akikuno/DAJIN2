@@ -4,29 +4,20 @@ from pathlib import Path
 
 import numpy as np
 
-from DAJIN2.core.preprocess.error_correction.homopolymer_handler import extract_sequence_errors_in_homopolymer_loci
-from DAJIN2.core.preprocess.error_correction.random_error_handler import extract_random_errors
-from DAJIN2.core.preprocess.error_correction.sequence_error_handler import (
-    extract_sequence_errors_using_insample_control,
-)
-from DAJIN2.core.preprocess.error_correction.strand_bias_handler import extract_sequence_errors_in_strand_biased_loci
-from DAJIN2.core.preprocess.error_correction.substitution_error_handler import (
-    extract_loci_without_reliable_substitutions,
-    extract_substitution_errors,
-)
-from DAJIN2.core.preprocess.mutation_processing.anomaly_detector import extract_anomal_loci, extract_evident_loci
-from DAJIN2.core.preprocess.mutation_processing.indel_counter import (
+from DAJIN2.core.mutation.anomaly_detector import extract_anomal_loci, extract_evident_loci
+from DAJIN2.core.mutation.indel_counter import (
     calc_error_ratios,
     count_small_mutations,
     minimize_mutation_counts,
     normalize_indels,
     summarize_indels,
 )
-from DAJIN2.core.preprocess.mutation_processing.indel_merger import (
-    add_knockin_loci,
-    discard_errors,
-    merge_index_of_consecutive_indel,
-    transpose_mutation_loci,
+from DAJIN2.core.mutation.indel_merger import discard_errors
+from DAJIN2.core.mutation.loci import finalize_loci
+from DAJIN2.core.preprocess.error_correction.random_error_handler import extract_random_errors
+from DAJIN2.core.preprocess.error_correction.substitution_error_handler import (
+    extract_loci_without_reliable_substitutions,
+    extract_substitution_errors,
 )
 from DAJIN2.utils import config, fileio
 from DAJIN2.utils.allele_handler import to_allele_key
@@ -49,8 +40,7 @@ def extract_mutation_loci(
     path_knockin: Path,
     path_indels_count_sample: Path,
     path_indels_count_control: Path,
-    thresholds: dict[str, float] = None,
-    is_consensus: bool = False,
+    thresholds: dict[str, float] | None = None,
 ) -> tuple[list[set[str]], dict[int, set[str]]]:
     """
     Extract mutation loci from sample and control data.
@@ -60,41 +50,37 @@ def extract_mutation_loci(
     """
     if thresholds is None:
         thresholds = {"*": 0.1, "-": 0.1, "+": 0.1}
-    indels_normalized_sample: dict[str, list[float]] = fileio.load_pickle(path_indels_normalized_sample)
+    indels_normalized_sample: dict[str, np.ndarray] = fileio.load_pickle(path_indels_normalized_sample)
 
-    # Extract candidate mutation loci
-    indels_normalized_control: dict[str, list[float]] = minimize_mutation_counts(
-        fileio.load_pickle(path_indels_normalized_control), indels_normalized_sample
-    )
+    raw_control = fileio.load_pickle(path_indels_normalized_control)
+    indels_normalized_control: dict[str, np.ndarray] = minimize_mutation_counts(raw_control, indels_normalized_sample)
     anomal_loci: dict[str, set[int]] = extract_anomal_loci(
-        indels_normalized_sample, indels_normalized_control, thresholds, is_consensus
+        indels_normalized_sample, indels_normalized_control, thresholds
     )
 
     indels_count_sample = fileio.load_pickle(path_indels_count_sample)
     indels_count_control = fileio.load_pickle(path_indels_count_control)
 
-    error_ratios = None
-    if not is_consensus:
-        # Large mutations are not counted, because diverse large deletions increase the deletions in wide regions
-        count_sample = count_small_mutations(fileio.read_jsonl(path_midsv_sample), sequence)
-        small_mutations_sample = normalize_indels(count_sample)
-        coverages_sample, coverages_control = (
-            np.sum([count[mut] for mut in ("=", "+", "-", "*")], axis=0)
-            for count in (count_sample, indels_count_control)
+    # Large mutations are not counted, because diverse large deletions increase the deletions in wide regions
+    count_sample = count_small_mutations(fileio.read_jsonl(path_midsv_sample), sequence)
+    small_mutations_sample = normalize_indels(count_sample)
+    coverages_sample, coverages_control = (
+        np.sum([count[mut] for mut in ("=", "+", "-", "*")], axis=0) for count in (count_sample, indels_count_control)
+    )
+    error_ratios = calc_error_ratios(
+        small_mutations_sample,
+        raw_control,
+        coverages_sample,
+        coverages_control,
+    )
+    del raw_control, count_sample
+    for mut in ("*", "+", "-"):
+        evident_loci = extract_evident_loci(
+            small_mutations_sample[mut],
+            indels_normalized_control[mut] * error_ratios[mut],
+            MIN_EXCESS_OF_MUTATIONS,
         )
-        error_ratios = calc_error_ratios(
-            small_mutations_sample,
-            fileio.load_pickle(path_indels_normalized_control),
-            coverages_sample,
-            coverages_control,
-        )
-        for mut in ("*", "+", "-"):
-            evident_loci = extract_evident_loci(
-                small_mutations_sample[mut],
-                indels_normalized_control[mut] * error_ratios[mut],
-                MIN_EXCESS_OF_MUTATIONS,
-            )
-            anomal_loci[mut] = anomal_loci[mut] | evident_loci
+        anomal_loci[mut] = anomal_loci[mut] | evident_loci
 
     # Discard loci whose difference from the control can be explained by chance
     random_errors: dict[str, set[int]] = extract_random_errors(
@@ -108,39 +94,14 @@ def extract_mutation_loci(
     )
     anomal_loci = discard_errors(anomal_loci, random_errors)
 
-    # Merge all mutations and knockin loci
-    if path_knockin.exists():
-        knockin_loci = fileio.load_pickle(path_knockin)
-        anomal_loci = add_knockin_loci(anomal_loci, knockin_loci)
-
-    # Extract error loci in homopolymer regions
-    errors_in_homopolymer: dict[str, set[int]] = extract_sequence_errors_in_homopolymer_loci(
-        sequence, indels_normalized_sample, indels_normalized_control, anomal_loci
+    mutation_loci = finalize_loci(
+        anomal_loci,
+        sequence,
+        indels_normalized_sample,
+        indels_normalized_control,
+        path_midsv_sample=path_midsv_sample,
+        path_knockin=path_knockin,
     )
-    # Extract strand biased loci
-    bias_in_strandness: dict[str, set[int]] = extract_sequence_errors_in_strand_biased_loci(
-        path_midsv_sample, transpose_mutation_loci(anomal_loci, sequence)
-    )
-
-    anomal_loci = discard_errors(anomal_loci, errors_in_homopolymer)
-    anomal_loci = discard_errors(anomal_loci, bias_in_strandness)
-
-    if is_consensus:
-        # Extract errors using in-sample control
-        # In consensus analysis, errors are removed more strictly.
-        # Reason not applied to non-consensus analysis:
-        # Applying overly strict filtering from the beginning may cause minor variants
-        # at around 1% frequency to be mistakenly removed as errors.
-        # In contrast, in consensus analysis, if a 1% allele is properly separated,
-        # it will be merged as a 100% allele at that stage,
-        # and thus should not be treated as an error.
-        errors_using_insample_control: dict[str, set[int]] = extract_sequence_errors_using_insample_control(
-            indels_normalized_sample, sigma_threshold=2.0
-        )
-        anomal_loci = discard_errors(anomal_loci, errors_using_insample_control)
-
-    anomal_loci_merged = merge_index_of_consecutive_indel(anomal_loci)
-    mutation_loci = transpose_mutation_loci(anomal_loci_merged, sequence)
     return mutation_loci, substitution_errors
 
 

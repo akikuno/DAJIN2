@@ -5,7 +5,7 @@ Tests for indel merging and mutation loci handling utilities.
 import numpy as np
 import pytest
 
-from DAJIN2.core.preprocess.mutation_processing.indel_merger import (
+from DAJIN2.core.mutation.indel_merger import (
     add_knockin_loci,
     count_elements_within_range,
     discard_errors,

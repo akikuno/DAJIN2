@@ -7,7 +7,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from sklearn.tree import DecisionTreeClassifier
 
-from DAJIN2.core.preprocess.error_correction.strand_bias_handler import is_strand_biased
+from DAJIN2.core.mutation.strand_bias_handler import is_strand_biased
 from DAJIN2.utils import fileio
 
 """

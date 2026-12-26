@@ -12,7 +12,7 @@ _LAZY_EXPORTS: LazyExportMap = {
     "detect_sv_alleles": (".structural_variants.sv_detector", "detect_sv_alleles"),
     "extract_knockin_loci": (".mutation_processing.knockin_handler", "extract_knockin_loci"),
     "extract_sequence_errors_in_strand_biased_loci": (
-        ".error_correction.strand_bias_handler",
+        "..mutation.strand_bias_handler",
         "extract_sequence_errors_in_strand_biased_loci",
     ),
     "fetch_chromosome_size": (".genome_coordinate.genome_fetcher", "fetch_chromosome_size"),

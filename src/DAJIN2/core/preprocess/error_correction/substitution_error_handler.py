@@ -5,8 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
+from DAJIN2.core.mutation.strand_bias_handler import count_strands, is_strand_biased
 from DAJIN2.core.preprocess.error_correction.random_error_handler import calc_pvalues
-from DAJIN2.core.preprocess.error_correction.strand_bias_handler import count_strands, is_strand_biased
 from DAJIN2.utils import fileio
 
 """
