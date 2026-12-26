@@ -7,6 +7,7 @@ from pathlib import Path
 
 from DAJIN2.core.clustering.clustering import return_labels
 from DAJIN2.core.clustering.homopolymer_error_handler import calc_loss_rates
+from DAJIN2.core.clustering.insertion_lengths import add_length_scores, insertion_features
 from DAJIN2.core.clustering.label_updator import relabel_with_consective_order
 from DAJIN2.core.clustering.major_indel_handler import correct_errors_around_major_mutations, extract_regions
 from DAJIN2.core.clustering.score_handler import annotate_score, make_score
@@ -133,18 +134,31 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
         fileio.write_jsonl(data=reads_corrected, file_path=path_sample)
 
         # Calculate scores to temporary files
+        unavailable = extract_loci_different_from_control(path_count_control)
+        homopolymers = extract_homopolymer_loci(sequence)
         mutation_score: list[dict[str, float]] = make_score(
             path_sample,
             path_control,
             mutation_loci,
             knockin_loci,
             substitution_errors,
-            extract_loci_different_from_control(path_count_control),
-            extract_homopolymer_loci(sequence),
+            unavailable,
+            homopolymers,
         )
 
         scores_sample = annotate_score(path_sample, mutation_score, mutation_loci)
         scores_control = annotate_score(path_control, mutation_score, mutation_loci, is_control=True)
+
+        features = insertion_features(
+            path_sample,
+            path_control,
+            mutation_score,
+            mutation_loci,
+            unavailable | homopolymers | knockin_loci,
+            min_cluster_size,
+        )
+        scores_sample = add_length_scores(scores_sample, features, path_sample)
+        scores_control = add_length_scores(scores_control, features)
 
         path_score_sample = Path(
             TEMPDIR,

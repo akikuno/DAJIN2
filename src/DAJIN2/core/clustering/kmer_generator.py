@@ -7,12 +7,11 @@ from DAJIN2.utils import fileio
 from DAJIN2.utils.midsv_handler import is_n_tag
 
 
-def compress_insertion(midsv: list[str], index: int, compress_ins: bool) -> str:
-    """Process insertion mutations based on the compress_ins flag.
-    compress_ins: True -> +I{inserted sequence}
-    compress_ins: False -> +{number of |}{inserted sequence}
+def compress_insertion(midsv: list[str], index: int, compress_ins: bool) -> list[str]:
+    """Encode insertions in the three adjacent tags in place, preserving the trailing reference operation.
 
-    Note: Clustering is based on the number of nucleotides inserted, but this creates too fine a cluster, so the number of nucleotides is ignored.Ideally, clustering should be possible without ignoring the number of bases.
+    With compression, both +G|=C and +G|+A|=C become +I=C. Otherwise they become +1=C and +2=C.
+    Clustering can separately encode supported lengths from the original reads.
     """
     if compress_ins:
         for j in range(index - 1, index + 2):
