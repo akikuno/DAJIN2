@@ -5,7 +5,7 @@ from itertools import groupby
 from pathlib import Path
 
 from DAJIN2.core.consensus.consensus_formatter import merge_duplicated_cons_others, merge_duplicated_cons_sequences
-from DAJIN2.core.consensus.linked_variants import restore_shared_insertions, select_linked_calls
+from DAJIN2.core.consensus.linked_variants import ClusterTags, restore_shared_insertions, select_linked_calls
 from DAJIN2.core.consensus.sv_annotator import annotate_insertions_within_deletion, annotate_sv_allele
 from DAJIN2.utils import fileio
 from DAJIN2.utils.allele_handler import to_allele_key
@@ -25,25 +25,23 @@ def correct_tag(tag: str, mut_loci: set[str], nucleotide: str) -> str:
 
 
 def convert_to_percentage(
-    midsv_tags: list[list[str]], mutation_loci: list[set[str]], sequence: str
+    midsv_tags: list[list[str]] | ClusterTags, mutation_loci: list[set[str]], sequence: str
 ) -> list[dict[str, float]]:
     """
     Convert sequences and mutations into percentages, annotating sequence errors as "SEQERROR".
 
     The tags are sorted, with the match first, so that their order does not depend on that of the reads.
     """
-    # Transpose the midsv_tags to facilitate per-position processing
-    midsv_tags_transposed = [list(cs) for cs in zip(*midsv_tags)]
-    coverage = len(midsv_tags_transposed[0])
-
-    cons_percentage = []
-    for cs_transposed, mut_loci, nucleotide in zip(midsv_tags_transposed, mutation_loci, sequence):
-        count_cs = defaultdict(float)
-        for cs in cs_transposed:
-            count_cs[correct_tag(cs, mut_loci, nucleotide)] += 1 / coverage * 100
-        cons_percentage.append(dict(sorted(count_cs.items(), key=lambda item: (item[0][0] != "=", item[0]))))
-
-    return cons_percentage
+    # Keep only the per-position totals. Preserve read order and addition order
+    # because rounding differences can change which tags are tied.
+    increment = 1 / len(midsv_tags) * 100
+    counts = [defaultdict(float) for _ in range(min(len(sequence), len(mutation_loci)))]
+    for row in midsv_tags:
+        if len(row) < len(counts):
+            del counts[len(row) :]  # As with zip, stop at the shortest read.
+        for count, tag, loci, base in zip(counts, row, mutation_loci, sequence):
+            count[correct_tag(tag, loci, base)] += increment
+    return [dict(sorted(count.items(), key=lambda item: (item[0][0] != "=", item[0]))) for count in counts]
 
 
 def remove_all_n(cons_percentage: list[dict[str, float]]) -> list[dict[str, float]]:
@@ -73,7 +71,7 @@ def adjust_to_100_percent(cons_percentage: list[dict[str, float]]) -> list[dict[
 
 
 def call_percentage(
-    midsv_tags: list[list[str]], mutation_loci: list[set[str]], sequence: str
+    midsv_tags: list[list[str]] | ClusterTags, mutation_loci: list[set[str]], sequence: str
 ) -> list[dict[str, float]]:
     """Call position weight matrix in different loci. Non-different loci are annotated as "Match"."""
     cons_percentage = convert_to_percentage(midsv_tags, mutation_loci, sequence)
@@ -264,7 +262,7 @@ def call_consensus(
             path_consensus = Path(tempdir, sample_name, "consensus", to_allele_key(allele), str(label))
             cons_mutation_loci = fileio.load_pickle(Path(path_consensus, "mutation_loci.pickle"))
             mutation_loci_allele.append(cons_mutation_loci)
-            midsv_tags = [cs["MIDSV"].split(",") for cs in clust]
+            midsv_tags = ClusterTags(clust)
             key = ConsensusKey(allele, label, clust[0]["PERCENT"])
             pairs = restore_shared_insertions(midsv_tags, cons_mutation_loci)
             clusters_by_key[key] = (clust, cons_mutation_loci, pairs)

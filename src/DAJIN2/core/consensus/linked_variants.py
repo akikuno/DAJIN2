@@ -1,7 +1,7 @@
 """Keep linked changes together when a cluster contains several local sequences."""
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from itertools import pairwise
 
 from DAJIN2.utils.midsv_handler import convert_midsvs_to_sequence
@@ -153,7 +153,21 @@ def split_linked_variants(reads: list[dict]) -> None:
             read["LABEL"] = labels[key]
 
 
-def restore_shared_insertions(rows: list[list[str]], loci: list[set[str]]) -> set[int]:
+class ClusterTags:
+    """Iterate over a cluster without retaining all the split MIDSV strings."""
+
+    def __init__(self, reads: list[dict]) -> None:
+        self.reads = reads
+
+    def __len__(self) -> int:
+        return len(self.reads)
+
+    def __iter__(self) -> Iterator[list[str]]:
+        for read in self.reads:
+            yield read["MIDSV"].split(",")
+
+
+def restore_shared_insertions(rows: list[list[str]] | ClusterTags, loci: list[set[str]]) -> set[int]:
     """Restore two alternate anchors for a single, strongly supported insertion.
 
     Count the presence of one insertion before filtering either anchor.
@@ -169,7 +183,7 @@ def restore_shared_insertions(rows: list[list[str]], loci: list[set[str]]) -> se
             continue
         if 100 * (counts[i] + counts[i + 1]) < MIN_INSERTION_PERCENT * len(rows):
             continue
-        windows = [row[i : i + 2] for row in rows]
+        windows = (row[i : i + 2] for row in rows)
         supported = sum(
             sum(t.startswith("+") for t in pair) == 1 and not any(t.split("|")[-1].startswith("-") for t in pair)
             for pair in windows
@@ -244,12 +258,12 @@ def select_linked_calls(
         return mixed
     forward = sequence <= sequence.translate(COMPLEMENT)[::-1]
     boundaries = [0, *(j for j, (a, b) in enumerate(pairwise(variable), 1) if b - a > MAX_GAP), len(variable)]
-    observed = [{i: row[i] for i in variable} for row in rows]
+    observed = [tuple(row[i] for i in variable) for row in rows]
     for a, b in pairwise(boundaries):
         loci = variable[a:b]
         if len(loci) < 2 and loci[0] not in shared:
             continue
-        votes = Counter(tuple(row[i] for i in loci) for row in observed)
+        votes = Counter(row[a:b] for row in observed)
         current = tuple(calls[i] for i in loci)
         windows = [
             slice(j, j + 2)
