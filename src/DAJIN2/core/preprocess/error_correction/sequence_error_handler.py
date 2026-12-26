@@ -44,46 +44,44 @@ def convert_nm_tag(midsv_tags: list[str]) -> str:
     return "".join(["N" if midsv_handler.is_n_tag(tag) else "M" for tag in midsv_tags])
 
 
+def n_features(nm_tag: str) -> tuple[float, int]:
+    """Return the fraction of unread bases and the longest unread run."""
+    fraction = nm_tag.count("N") / len(nm_tag) if nm_tag else 0.0
+    return fraction, max(map(len, nm_tag.split("M")))
+
+
 def extract_n_features(nm_tags: Iterable[str]) -> np.ndarray[np.float64]:
-    """Extract N ratio and maximum N-run length from NM feature strings."""
-    features = []
-    for s in nm_tags:
-        total_length = len(s)
-        n_count = s.count("N")
-        n_ratio = n_count / total_length if total_length > 0 else 0
-        max_n_run = max([len(run) for run in s.split("M")] + [0])
-        features.append([n_ratio, max_n_run])
-    return np.array(features)
+    return np.array([n_features(tag) for tag in nm_tags])
+
+
+def control_error_mask(features: np.ndarray, match_counts: np.ndarray) -> np.ndarray:
+    """Mark the group with fewer matches, retaining all reads if there is no split."""
+    if not np.ptp(features, axis=0).any():
+        return np.zeros(len(features), dtype=bool)
+    order = np.lexsort(features.T)
+    labels = np.empty(len(features), dtype=int)
+    labels[order] = KMeans(n_clusters=2, random_state=1).fit_predict(features[order])
+    first = labels == 0
+    if not first.any() or first.all():
+        return np.zeros(len(features), dtype=bool)
+    return first if np.median(match_counts[first]) < np.median(match_counts[~first]) else ~first
 
 
 def detect_sequence_error_reads_in_control(ARGS) -> None:
-    # Convert MIDSV tags to compact NM feature strings.
-    midsv_control = load_midsv_on_control_allele(ARGS.tempdir, ARGS.control_name)
-    reads = [(convert_nm_tag(m["MIDSV"].split(",")), m["QNAME"]) for m in midsv_control]
-    check_number_of_reads(len(reads), ARGS.control_name, min_reads=2)  # The reads are divided into two groups
-    nm_tags, qnames = zip(*reads)
+    # Keep only the name, two features and the match count for each read.
+    qnames, features, matches = [], [], []
+    for read in load_midsv_on_control_allele(ARGS.tempdir, ARGS.control_name):
+        tag = convert_nm_tag(read["MIDSV"].split(","))
+        qnames.append(read["QNAME"])
+        features.append(n_features(tag))
+        matches.append(tag.count("M"))
 
-    X = extract_n_features(nm_tags)
-    # The initial centers depend on the order of the reads, which are sorted by their names
-    order = np.lexsort(X.T)
-    labels = np.empty(len(X), dtype=int)
-    labels[order] = KMeans(n_clusters=2, random_state=1).fit_predict(X[order])
-
-    # Determine which label corresponds to the sequences with fewer matches and treat them as sequence errors.
-    match_counts = {0: [], 1: []}
-    for nm_tag, label in zip(nm_tags, labels):
-        match_counts[label].append(nm_tag.count("M"))
-
-    error_label = 0 if np.median(match_counts[0]) < np.median(match_counts[1]) else 1
-
-    # Collect QNAMEs of sequences with or without sequence errors
-    qnames_with_error = [qname for qname, label in zip(qnames, labels) if label == error_label]
-    qnames_without_error = [qname for qname, label in zip(qnames, labels) if label != error_label]
+    check_number_of_reads(len(qnames), ARGS.control_name, min_reads=2)
+    errors = control_error_mask(np.asarray(features), np.asarray(matches))
+    qnames_without_error = [name for name, error in zip(qnames, errors) if not error]
     check_number_of_reads(len(qnames_without_error), ARGS.control_name, min_reads=2)
+    error_fraction = int(errors.sum()) / len(qnames)
 
-    error_fraction = len(qnames_with_error) / len(qnames)
-
-    # Output QNAMEs of sequences with sequence errors and the fraction of sequence errors
     Path(ARGS.tempdir, ARGS.control_name, "sequence_error").mkdir(parents=True, exist_ok=True)
 
     # Output QNAMEs of sequences with sequence errors and the fraction of sequence errors
