@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Callable
 from functools import cache, lru_cache
 from itertools import groupby
+from os.path import commonprefix
 
 import numpy as np
 from rapidfuzz.distance import Levenshtein
@@ -35,7 +36,8 @@ MAX_RATIO_OF_LOST_BASES = 0.5  # Homopolymers whose bases are lost more frequent
 MIN_LENGTH_OF_HOMOPOLYMER = 3
 MIN_LENGTH_OF_REPEATED_BASES = 2
 MAX_RATIO_OF_OTHER_ERRORS = 0.1  # The other errors of the reads that have a mutation, relative to the length
-MAX_NUM_CACHED_SEQUENCES = 256
+MAX_BYTES_OF_CACHED_DISTANCES = 2**25
+MIN_NUM_CACHED_SEQUENCES = 256
 MIN_NUM_READS_OF_ALLELE = 3
 MIN_RATIO_OF_ALLELE = 0.02  # Relative to the reads of the more frequent sequence
 MIN_RATIO_OF_SUPPORTED_MUTATIONS = 0.05  # The sum of the reads that have the mutation and any other errors
@@ -100,6 +102,12 @@ def find_misread_homopolymer(sequence: str, other: str) -> tuple[str, int] | Non
     if length != length_other - 1 or length_other < MIN_LENGTH_OF_REPEATED_BASES:
         return None
     return base, length_other
+
+
+def lose_one_more_base(sequence: str, other: str) -> str:
+    """Return the sequence that lost two bases of the homopolymer of `other`, from which `sequence` lost one base."""
+    end = len(commonprefix([sequence, other]))
+    return sequence[: end - 1] + sequence[end:]
 
 
 def get_length_of_homopolymer(sequence: str, position: int, base: str) -> int:
@@ -185,6 +193,10 @@ def retain_supported_mutations(
                     derived |= distances_to_allele < distances
                 if length:
                     is_of_allele |= distances_to_allele < distances_to_variant
+            if length >= MIN_LENGTH_OF_REPEATED_BASES:
+                # The reads of an allele with a 2-base deletion can be divided into many sequences by their other errors
+                distances_to_larger = calc_distances(lose_one_more_base(variant, other), sequences, max_errors + 1)
+                is_of_allele |= distances_to_larger < distances_to_variant
             supporting &= ~derived
             # The reads without the mutation are also counted with other errors, so that both numbers are comparable
             num_others = counts[other] + int(num_reads[~(supporting | derived) & (distances <= max_errors)].sum())
@@ -283,12 +295,15 @@ def is_misread(
     """
     if counts[sequence] < counts[other] * MAX_RATIO_OF_ERRORS:
         return True
+    homopolymer = find_misread_homopolymer(sequence, other)
+    if homopolymer is not None:
+        # The reads that lost two bases do not indicate how many reads lost one base
+        alleles = [*alleles, lose_one_more_base(sequence, other)]
     num_sequence, num_other = count_nearest_reads(
         get_distances(sequence), get_distances(other), [get_distances(x) for x in alleles], num_reads, other
     )
     if num_sequence < num_other * MAX_RATIO_OF_ERRORS:
         return True
-    homopolymer = find_misread_homopolymer(sequence, other)
     if homopolymer is None:
         return False
     loss_rate = max(MAX_RATIO_OF_ERRORS, estimate_loss_rate(loss_rates, *homopolymer))
@@ -325,8 +340,10 @@ def find_replacements(
     num_reads = np.array([counts[sequence] for sequence in ranked])
     max_distance = max((calc_max_errors(sequence) for sequence in ranked), default=0)
 
-    # The numbers of the cached distances are limited to save memory
-    @lru_cache(maxsize=MAX_NUM_CACHED_SEQUENCES)
+    # The cached distances are limited to save memory
+    max_num_cached = MAX_BYTES_OF_CACHED_DISTANCES // (np.dtype(np.int32).itemsize * max(1, len(ranked)))
+
+    @lru_cache(maxsize=max(MIN_NUM_CACHED_SEQUENCES, max_num_cached))
     def get_distances(sequence: str) -> np.ndarray:
         return calc_distances(sequence, ranked, max_distance)
 

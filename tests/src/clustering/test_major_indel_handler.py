@@ -10,6 +10,7 @@ from DAJIN2.core.clustering.major_indel_handler import (
     extract_regions,
     find_misread_homopolymer,
     find_replacements,
+    lose_one_more_base,
 )
 
 CONTROL = "GATCAGGCTAAGCTTACGTCAGTACCGGATACTGACTGCA"
@@ -352,6 +353,27 @@ def test_lost_bases_are_corrected_when_a_2base_deletion_can_be_derived_from_a_3b
     counts = Counter({major: 300, lost: 34, minor: 15, larger: num_larger})
     replacements = find_replacements(counts, "GACA", {("T", 4): [0.0909] * 11})
     assert replacements.get(lost) == major
+
+
+@pytest.mark.parametrize("num_minor", [5, 6, 7, 8, 9, 15])
+@pytest.mark.parametrize("num_errors", [1, 3])
+def test_lost_bases_are_corrected_when_a_2base_deletion_is_infrequent_or_has_other_errors(num_minor, num_errors):
+    """A 2-base deletion that is a candidate for the correction is not counted as the 1-base deletion either."""
+    major = "GATCAGCCTTTTGACGATCAG"
+    lost, minor, larger = (major[:8] + major[8 + n :] for n in (1, 2, 3))
+    counts = Counter({major: 300, lost: 40 if num_errors == 1 else 34, larger: 238})
+    for i in range(num_errors):
+        counts[minor if num_errors == 1 else minor[: i + 1] + "T" + minor[i + 2 :]] += num_minor // num_errors
+    replacements = find_replacements(counts, "GACA", {("T", 4): [0.0909] * 11})
+    assert replacements.get(lost) == major
+
+
+@pytest.mark.parametrize(
+    "other, sequence, expected",
+    [("CTTTTG", "CTTTG", "CTTG"), ("CTT", "CT", "C"), ("TTG", "TG", "G"), ("ATTATT", "ATATT", "AATT")],
+)
+def test_lose_one_more_base(other, sequence, expected):
+    assert lose_one_more_base(sequence, other) == expected
 
 
 def test_replacements_do_not_depend_on_the_order_of_sequences_with_the_same_number_of_reads():
