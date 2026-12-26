@@ -214,3 +214,15 @@ def test_reads_of_the_control_allele_are_not_counted_as_reads_without_the_mutati
     counts += Counter({control: num_control})
     counts += Counter({control[:16] + "C" + control[17:]: 4 * bool(num_control)})  # An error in the control allele
     assert not set(find_replacements(counts, control, LOSS_RATES)) & set(errors)
+
+
+@pytest.mark.parametrize("num_errors", [0, 2])
+def test_reads_of_another_major_allele_without_errors_are_not_counted(num_errors):
+    """Whether the reads of another major allele have errors must not affect the minor allele."""
+    major = "TGCATCGACTACTCAGTGACTAGC"
+    other = major[:8] + "T" + major[9:]
+    minor = major[:16] + "A" + major[17:]
+    errors = [minor[:i] + ("T" if minor[i] != "T" else "G") + minor[i + 1 :] for i in (1, 2, 3, 5, 20, 21)]
+    counts = Counter({major: 320, other: 330 - num_errors} | dict.fromkeys(errors, 5))
+    counts += Counter({other[:4] + "G" + other[5:]: num_errors})
+    assert not set(find_replacements(counts, "GACA", LOSS_RATES)) & set(errors)

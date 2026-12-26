@@ -1,3 +1,5 @@
+import random
+import tracemalloc
 from collections import Counter
 
 import pytest
@@ -240,3 +242,27 @@ def test_equally_probable_reversions_are_not_restored():
     counts = {"*CA,=A,*CA": 190, "*CA,=A,=C": 100, "=C,=A,*CA": 100, "=C,=A,=C": 5}
     reads = [{"MIDSV": midsv} for midsv, n in counts.items() for _ in range(n)]
     assert restore_reversions(reads, [{"*"}, set(), {"*"}], {"*AC": 0.02}, set()) == reads
+
+
+def test_equally_probable_origins_are_compared_with_a_tolerance():
+    """66 * 0.0185 and 74 * 0.0165 are equal, but their floating-point numbers are not."""
+    both, first, second, control = "*TG,=A,*CA,=G", "*TG,=A,=C,=G", "=T,=A,*CA,=G", "=T,=A,=C,=G"
+    counts = {both: 180, first: 66, second: 74, control: 10}
+    reads = [{"MIDSV": midsv} for midsv, count in counts.items() for _ in range(count)]
+    error_rates = {"*GT": 0.0185, "*AC": 0.0165}
+    assert restore_reversions(reads, [{"*"}, set(), {"*"}, set()], error_rates, set()) == reads
+
+
+def test_memory_is_not_increased_by_many_substitutions():
+    """Reads with other errors at various loci must not require a table of counts for each combination of the loci."""
+    rng = random.Random(1)
+    num_loci = 40
+    reads = [
+        {"MIDSV": ",".join(rng.choices(["*TG", "=T", "-T"], weights=[95, 2, 3], k=num_loci))} for _ in range(1000)
+    ]
+    tracemalloc.start()
+    restored = restore_reversions(reads, [{"*"}] * num_loci, {"*GT": 0.02}, set())
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert restored != reads
+    assert peak < 10 * 1024**2

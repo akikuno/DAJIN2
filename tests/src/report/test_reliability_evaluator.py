@@ -464,7 +464,7 @@ def _evaluate_control_allele(mutants: dict[str, int], num_control: int, rate: fl
     """Return the percentage of the control allele and the alleles from which it can be derived."""
     sequences = dict(enumerate([*mutants, CONTROL], start=1))
     read_numbers = dict(enumerate([*mutants.values(), num_control], start=1))
-    reads = [(_to_midsv(sequences[label]), "control") for label, n in read_numbers.items() for _ in range(n)]
+    reads = [(_to_midsv(sequences[label]), "control", label) for label, n in read_numbers.items() for _ in range(n)]
     counts = Counter(
         dict.fromkeys("ACGT", 10000) | {f"*{x}{y}": rate * 10000 for x in "ACGT" for y in "ACGT" if x != y}
     )
@@ -491,3 +491,39 @@ def test_alleles_that_cannot_produce_the_control_allele_are_not_counted(num_unre
         mutants[CONTROL[:100] + "GACGAC" + CONTROL[100:]] = num_unrelated
     assert _evaluate_control_allele(mutants, 10, 0.005)[1] == []
     assert _evaluate_control_allele(mutants, 10, 0.05)[1] == [1]
+
+
+@pytest.mark.parametrize("step", [1, -1])
+@pytest.mark.parametrize("large_mutation", ["", INSERTED, "reversed"])
+@pytest.mark.parametrize("distance", [2, 10, 20, 27])
+def test_mutations_outside_a_shared_large_mutation_are_found_in_the_control(large_mutation, distance, step):
+    """The mutations are aligned as a part of the large mutation in some alignments."""
+    end = 200 if large_mutation == INSERTED else 280
+    if large_mutation == "reversed":
+        large_mutation = CONTROL[200:280][::-1].translate(str.maketrans("ACGT", "TGCA"))
+    position = 200 - distance
+    base = {"A": "C", "C": "A", "G": "T", "T": "G"}[CONTROL[position]]
+    left = CONTROL[:position] + base + CONTROL[position + 1 : 200]
+    major, minor = CONTROL[:200] + large_mutation + CONTROL[end:], left + large_mutation + CONTROL[end:]
+    reads_control = [CONTROL] * 92 + [left + CONTROL[200:]] * 8
+    control, major, minor, *reads_control = (s[::step] for s in (CONTROL, major, minor, *reads_control))
+    percents = _calc_percents(
+        {1: major, 2: minor}, control, {1: 80, 2: 20}, [major] * 80 + [minor] * 20, reads_control
+    )
+    assert percents[2] == (20.0, 8.0)
+
+
+@pytest.mark.parametrize("num_unread", [0, 350])
+def test_unread_bases_of_unrelated_alleles_do_not_affect_the_origins(num_unread):
+    base = {"A": "C", "C": "A", "G": "T", "T": "G"}
+    parent = CONTROL[:80] + base[CONTROL[80]] + CONTROL[81:]
+    unrelated = parent[:300] + base[parent[300]] + parent[301:]
+    sequences = {1: unrelated, 2: parent, 3: CONTROL}
+    unread = ",".join(["=N"] * 100 + _to_midsv(unrelated).split(",")[100:])
+    reads = [(unread, "control", 1)] * num_unread + [(_to_midsv(unrelated), "control", 1)] * (400 - num_unread)
+    reads += [(_to_midsv(parent), "control", 2)] * 100 + [(_to_midsv(CONTROL), "control", 3)] * 8
+    counts = Counter(dict.fromkeys("ACGT", 10000) | {f"*{x}{y}": 250 for x in "ACGT" for y in "ACGT" if x != y})
+    _, original_alleles = reliability_evaluator.evaluate_alleles_identical_to_control(
+        sequences, {"control": CONTROL}, {1: 400, 2: 100, 3: 8}, reads, counts
+    )
+    assert original_alleles == {3: [2]}

@@ -141,11 +141,14 @@ def retain_supported_mutations(
     The reads are counted regardless of whether their sequences are replaced, because the sequence of the minor allele
     without other errors can be frequent enough not to be replaced.
     The reads of another allele (e.g. the control allele when `other` has a 1-base deletion) are not counted, because
-    their number does not indicate how frequently errors occur in the reads of `other`.
+    their number does not indicate how frequently errors occur in the reads of `other`. Another allele is a sequence that
+    is not replaced and is as frequent as the supported mutations, even if none of its reads have errors.
     """
     retained = set()
-    alleles = set(replacements.values()) | {sequence_reference}
     for other in set(replacements.values()):
+        min_count = counts[other] * MIN_RATIO_OF_SUPPORTED_MUTATIONS
+        alleles = {sequence for sequence in counts if sequence not in replacements and counts[sequence] >= min_count}
+        alleles |= set(replacements.values()) | {sequence_reference}
         max_errors = max(MAX_DISTANCE, int(len(other) * MAX_RATIO_OF_OTHER_ERRORS))
         distances = {sequence: Levenshtein.distance(other, sequence) for sequence in counts if sequence != other}
         distances = {sequence: distance for sequence, distance in distances.items() if distance <= max_errors + 1}

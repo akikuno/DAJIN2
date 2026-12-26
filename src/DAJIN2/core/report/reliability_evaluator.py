@@ -366,32 +366,41 @@ def extract_sequences_of_other_allele(
 
 def extract_mutations_inside_shared_insertions(
     sequence_control: str, sequence: str, other: str
-) -> list[tuple[str, str, tuple[int, int], tuple[int, int]]]:
+) -> tuple[list[tuple[str, str, tuple[int, int], tuple[int, int]]], list[tuple[int, int]]]:
     """
     Extract short sequences around the mutations that the other allele does not have at the same insertion.
 
     Each item is (sequence of the allele, that of the other allele, range of the insertion on the control allele, range of
-    the short sequence on the allele).
+    the short sequence on the allele). The ranges of the mutations outside the insertion are also returned.
     """
     regions = extract_mutated_regions(sequence_control, sequence)
     regions_other = extract_mutated_regions(other, sequence)
-    mutations = []
+    mutations, ranges_outside = [], []
     for start_other, end_other, start, end in regions_other:
         region = next((r for r in regions if r[3] - r[2] > MAX_WINDOW and r[2] <= start and end <= r[3]), None)
-        if region is None or max(end_other - start_other, end - start) > MAX_WINDOW:
+        if region is None:
+            ranges_outside.append((start, end))
+            continue
+        if max(end_other - start_other, end - start) > MAX_WINDOW:
+            continue
+        margin = MIN_FLANK + MARGIN
+        whole = max(0, region[0] - margin), min(len(sequence_control), region[1] + margin)
+        # A mutation next to a large mutation can be aligned as a part of it. The bases on either side of such a mutation
+        # are the same as those of the control, whereas neither side of a mutation inside an insertion is.
+        sides = other[max(0, start_other - MARGIN) : end_other], other[start_other : end_other + MARGIN]
+        if any(len(side) >= MARGIN and side in sequence_control[slice(*whole)] for side in sides):
+            ranges_outside.append((start, end))
             continue
         for flank in range(MIN_FLANK, MAX_FLANK + 1):
             mutated = sequence[max(0, start - flank) : end + flank]
             original = other[max(0, start_other - flank) : end_other + flank]
             if mutated not in other and original not in sequence:
                 if mutated not in sequence_control and "N" not in mutated:
-                    margin = MIN_FLANK + MARGIN
-                    whole = max(0, region[0] - margin), min(len(sequence_control), region[1] + margin)
                     mutations.append(
                         (mutated, original, whole, (max(0, start - flank), min(len(sequence), end + flank)))
                     )
                 break
-    return mutations
+    return mutations, ranges_outside
 
 
 def count_reads_with_sequences(
@@ -491,11 +500,13 @@ def calc_percents_of_reads_with_mutation(
                 )
                 loci[locus] |= {seq for seq in sequences_other if seq not in sequence_local}
 
-        loci_inside = []
+        loci_inside, ranges_outside = [], []
         for other in nearest:
-            for mutated, original, whole, window in extract_mutations_inside_shared_insertions(
+            mutations_inside, ranges = extract_mutations_inside_shared_insertions(
                 sequence_control, sequence, sequences[other]
-            ):
+            )
+            ranges_outside.extend(ranges)
+            for mutated, original, whole, window in mutations_inside:
                 locus = (mutated, original, whole)
                 loci_inside.append(locus)
                 loci_overlapped = [x for x in loci_all if is_overlapped(whole, x[2])]
@@ -516,7 +527,10 @@ def calc_percents_of_reads_with_mutation(
         loci_inside_insertions |= set(loci_inside)
         # The junctions of a shared insertion can include the mutations inside it, which the control cannot have
         loci_unshared = [
-            x for x in loci_unshared if not any(is_overlapped(x[2], whole) for _, _, whole in loci_inside)
+            x
+            for x in loci_unshared
+            if not any(is_overlapped(x[2], whole) for _, _, whole in loci_inside)
+            or any(x[0] in sequence[max(0, start - len(x[0])) : end + len(x[0])] for start, end in ranges_outside)
         ]
         loci_by_label[label] = loci_unshared or loci_inside or loci_all
     if not loci:
@@ -599,43 +613,46 @@ def combine_overlapped_loci(
 
 
 def count_reads_with_original_sequences(
-    reads: Iterable[tuple[str, str]],
+    reads: Iterable[tuple[str, str, int]],
     loci: list[tuple[str, str, tuple[int, int]]],
     blocks_by_allele: dict[str, list[tuple[int, int, int]]],
-) -> tuple[int, int]:
+) -> tuple[int, Counter]:
     """
-    Return the numbers of reads with the original sequences at all the loci, and with the sequences of any alleles.
+    Count the reads with the original sequences at all the loci, and the other reads with the sequences of any alleles.
 
-    `loci` are (mutated sequence, original sequence, range on the control allele).
+    The latter are counted for each allele to which the reads belong. `reads` are (MIDSV, allele to which the read is
+    aligned, label of the reported allele). `loci` are (mutated sequence, original sequence, range on the control allele).
     """
-    num_original = num_evaluated = 0
+    num_original = 0
+    counts_mutated = Counter()
     regions = combine_overlapped_loci(loci)
     windows = {window for _, _, window in loci}
     ranges = {
         allele: {window: convert_range(blocks, window) for window in windows}
         for allele, blocks in blocks_by_allele.items()
     }
-    for midsv, allele in reads:
+    for midsv, allele, label in reads:
         midsv_tags = midsv.split(",")
         sequences = {
             window: convert_midsv_to_sequence(",".join(midsv_tags[range_allele]))
             for window, range_allele in ranges[allele].items()
         }
         has_original = [all(original in sequences[window] for _, original, window in region) for region in regions]
-        if all(
+        if all(has_original):
+            num_original += 1
+        elif all(
             x or any(mutated in sequences[window] for mutated, _, window in region)
             for x, region in zip(has_original, regions)
         ):
-            num_evaluated += 1
-            num_original += all(has_original)
-    return num_original, num_evaluated
+            counts_mutated[label] += 1
+    return num_original, counts_mutated
 
 
 def evaluate_alleles_identical_to_control(
     sequences: dict[int, str],
     fasta_alleles: dict[str, str],
     read_numbers: dict[int, int],
-    reads_sample: list[tuple[str, str]],
+    reads_sample: list[tuple[str, str, int]],
     counts_errors: Counter,
 ) -> tuple[dict[int, float], dict[int, list[int]]]:
     """
@@ -643,9 +660,10 @@ def evaluate_alleles_identical_to_control(
 
     Return (the percentages of the sample reads that have the original sequences at the mutations of the more abundant
     alleles, the abundant allele from which the reads can be derived). Errors in the reads of an abundant allele can
-    restore the original sequence, when the allele differs from the control only by one base. The abundant allele is also
-    returned when no reads have the original sequence, because the allele is a mixture of errors. `counts_errors` are the
-    numbers of errors in the control reads.
+    restore the original sequence, when the allele differs from the control only by one base. The abundant alleles are
+    also returned when no reads have the original sequence, because the allele can be a mixture of errors.
+    `counts_errors` are the numbers of errors in the control reads.
+    `reads_sample` are (MIDSV, allele to which the read is aligned, label of the reported allele).
     """
     sequence_control = fasta_alleles["control"]
     percents, original_alleles = {}, {}
@@ -664,7 +682,8 @@ def evaluate_alleles_identical_to_control(
             allele: extract_matches(sequence_control, sequence_allele.upper())
             for allele, sequence_allele in fasta_alleles.items()
         }
-        num_original, num_evaluated = count_reads_with_original_sequences(reads_sample, loci, blocks_by_allele)
+        num_original, counts_mutated = count_reads_with_original_sequences(reads_sample, loci, blocks_by_allele)
+        num_evaluated = num_original + sum(counts_mutated.values())
         if not num_evaluated:
             continue
         percents[label] = round(num_original / num_evaluated * 100, 1)
@@ -677,13 +696,12 @@ def evaluate_alleles_identical_to_control(
                 * MIN_RATIO_TO_EXPECTED
                 for other in candidates
             }
-            candidates = [other for other in candidates if rates[other]]
-            num_candidates = sum(read_numbers[other] for other in candidates)
+            # Reads that cannot be evaluated because of other errors are not counted
+            candidates = [other for other in candidates if rates[other] and counts_mutated[other]]
             if not candidates:
                 continue
-            rate = sum(rates[other] * read_numbers[other] for other in candidates) / num_candidates
-            # Some of the reads cannot be evaluated because of other errors
-            num_parents = round(num_candidates * num_evaluated / len(reads_sample))
+            num_parents = sum(counts_mutated[other] for other in candidates)
+            rate = sum(rates[other] * counts_mutated[other] for other in candidates) / num_parents
             if not is_explained_by_errors(num_original, num_original + num_parents, rate):
                 continue
         if candidates:
@@ -752,7 +770,11 @@ def evaluate_reliability(
         sequences, fasta_alleles, read_numbers, reads_sample, count_errors(midsvs_control, counts_errors)
     )
     percents_original, original_alleles_control = evaluate_alleles_identical_to_control(
-        sequences, fasta_alleles, read_numbers, reads_sample, counts_errors
+        sequences,
+        fasta_alleles,
+        read_numbers,
+        [(read["MIDSV"], read["ALLELE"], read["LABEL"]) for read in result_sample],
+        counts_errors,
     )
     percents_mutation |= {label: (percent, None) for label, percent in percents_original.items()}
     original_alleles |= original_alleles_control

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import math
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 
 from DAJIN2.core.clustering.homopolymer_error_handler import estimate_loss_rate, is_explained_by_errors
@@ -365,55 +366,61 @@ def restore_reversions(
     """
     substitutions = extract_major_substitutions(reads, mutation_loci)
     loci = sorted(substitutions)
-    # O: original base, S: substitution, X: others
+    # The k-th bit from the lowest is 1 when the read has the original base at the k-th locus.
+    # The bits of the substitutions follow those of the original bases. Neither is 1 when the read has other bases.
+    num_loci = len(loci)
     states_by_read = []
     for read in reads:
         midsv_tags = read["MIDSV"].split(",")
-        states_by_read.append(
-            tuple(
-                "S"
-                if midsv_tags[i] == substitutions[i][0]
-                else "O"
-                if midsv_tags[i] == f"={substitutions[i][0][1]}"
-                else "X"
-                for i in loci
-            )
-        )
+        states = 0
+        for k, i in enumerate(loci):
+            if midsv_tags[i] == substitutions[i][0]:
+                states |= 1 << (num_loci + k)
+            elif midsv_tags[i] == f"={substitutions[i][0][1]}":
+                states |= 1 << k
+        states_by_read.append(states)
     counts = Counter(states_by_read)
-    counts_by_loci = {}
 
-    def count_reads(states: tuple[str, ...]) -> int:
-        """Count the reads with the same bases at the loci other than X."""
-        indexes = tuple(k for k, state in enumerate(states) if state != "X")
-        if indexes not in counts_by_loci:
-            counts_by_loci[indexes] = Counter()
-            for other, count in counts.items():
-                counts_by_loci[indexes][tuple(other[k] for k in indexes)] += count
-        return counts_by_loci[indexes][tuple(states[k] for k in indexes)]
+    error_rates_by_index = {}
+    for k, i in enumerate(loci):
+        substitution, ratio = substitutions[i]
+        error_rate = error_rates.get(f"*{substitution[2]}{substitution[1]}", 0) * MIN_RATIO_TO_EXPECTED
+        if ratio > 0.5 and i not in loci_corrected and error_rate:
+            error_rates_by_index[k] = error_rate
+
+    # The reads with the same compared loci are evaluated together, so that only one table of counts is in memory
+    states_by_compared_loci = defaultdict(list)
+    for states in counts:
+        if any(states >> k & 1 for k in error_rates_by_index):
+            compared = (states | states >> num_loci) & ((1 << num_loci) - 1)
+            states_by_compared_loci[compared | compared << num_loci].append(states)
 
     reversions = {}
-    for states in counts:
-        parents = {}
-        for k, i in enumerate(loci):
-            substitution, ratio = substitutions[i]
-            error_rate = error_rates.get(f"*{substitution[2]}{substitution[1]}", 0) * MIN_RATIO_TO_EXPECTED
-            if states[k] == "O" and ratio > 0.5 and i not in loci_corrected and error_rate:
-                num_parents = count_reads((*states[:k], "S", *states[k + 1 :]))
-                if num_parents:
-                    parents[i] = (num_parents * error_rate, num_parents)
-        if not parents:
-            continue
-        num_original = count_reads(states)
-        num_expected = sum(expected for expected, _ in parents.values())
-        num_parents = sum(num for _, num in parents.values())
-        most_probable = [i for i, (expected, _) in parents.items() if expected == max(parents.values())[0]]
-        # The group from which the reads are derived is unknown when two groups are equally probable
-        if (
-            len(most_probable) == 1
-            and num_original < num_parents
-            and is_explained_by_errors(num_original, num_original + num_parents, num_expected / num_parents)
-        ):
-            reversions[states] = most_probable[0]
+    for compared, group in states_by_compared_loci.items():
+        counts_compared = Counter()
+        for states, count in counts.items():
+            counts_compared[states & compared] += count
+        for states in group:
+            parents = {}
+            for k, error_rate in error_rates_by_index.items():
+                if states >> k & 1:
+                    num_parents = counts_compared[states ^ (1 << k) ^ (1 << (num_loci + k))]
+                    if num_parents:
+                        parents[loci[k]] = (num_parents * error_rate, num_parents)
+            if not parents:
+                continue
+            num_original = counts_compared[states]
+            num_expected = sum(expected for expected, _ in parents.values())
+            num_parents = sum(num for _, num in parents.values())
+            max_expected = max(expected for expected, _ in parents.values())
+            most_probable = [i for i, (expected, _) in parents.items() if math.isclose(expected, max_expected)]
+            # The group from which the reads are derived is unknown when two groups are equally probable
+            if (
+                len(most_probable) == 1
+                and num_original < num_parents
+                and is_explained_by_errors(num_original, num_original + num_parents, num_expected / num_parents)
+            ):
+                reversions[states] = most_probable[0]
 
     restored = []
     for read, states in zip(reads, states_by_read):
