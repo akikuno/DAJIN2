@@ -97,7 +97,7 @@ def extract_loci_with_third_base(
             for count, i in zip(counts, loci):
                 if midsv_tags[i].startswith("*"):
                     count[midsv_tags[i]] += 1
-        return [count.most_common(1)[0][0] for count in counts]
+        return [max(count, key=lambda tag: (count[tag], tag)) for count in counts]
 
     substitutions = zip(call_major_substitutions(path_midsv_sample), call_major_substitutions(path_midsv_control))
     return {i for i, (sample, control) in zip(loci, substitutions) if sample != control}
