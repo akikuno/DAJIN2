@@ -128,7 +128,10 @@ def extract_mutations(other: str, sequence: str) -> dict[str, tuple[str, int]]:
 
 
 def retain_supported_mutations(
-    replacements: dict[str, str], counts: Counter, loss_rates: dict[tuple[str, int], list[float]]
+    replacements: dict[str, str],
+    counts: Counter,
+    sequence_reference: str,
+    loss_rates: dict[tuple[str, int], list[float]],
 ) -> dict[str, str]:
     """
     Exclude the sequences with a mutation that is too frequent to be an error.
@@ -137,8 +140,11 @@ def retain_supported_mutations(
     A sequence has the mutation when it is closer to `other` with the mutation than to `other`.
     The reads are counted regardless of whether their sequences are replaced, because the sequence of the minor allele
     without other errors can be frequent enough not to be replaced.
+    The reads of another allele (e.g. the control allele when `other` has a 1-base deletion) are not counted, because
+    their number does not indicate how frequently errors occur in the reads of `other`.
     """
     retained = set()
+    alleles = set(replacements.values()) | {sequence_reference}
     for other in set(replacements.values()):
         max_errors = max(MAX_DISTANCE, int(len(other) * MAX_RATIO_OF_OTHER_ERRORS))
         distances = {sequence: Levenshtein.distance(other, sequence) for sequence in counts if sequence != other}
@@ -147,6 +153,14 @@ def retain_supported_mutations(
         mutations = {}
         for sequence in replaced:
             mutations |= extract_mutations(other, sequence)
+        closer_to_alleles = {
+            allele: {
+                sequence
+                for sequence, distance in distances.items()
+                if Levenshtein.distance(allele, sequence, score_cutoff=distance - 1) < distance
+            }
+            for allele in alleles - {other}
+        }
 
         for variant, (base, length) in mutations.items():
             supporting = {
@@ -154,12 +168,16 @@ def retain_supported_mutations(
                 for sequence, distance in distances.items()
                 if Levenshtein.distance(variant, sequence, score_cutoff=distance - 1) < distance
             }
-            count = sum(counts[sequence] for sequence in supporting)
+            # Sequences closer to another allele without the mutation are derived from it
+            derived = set().union(
+                *(closer for allele, closer in closer_to_alleles.items() if allele not in supporting)
+            )
+            count = sum(counts[sequence] for sequence in supporting - derived)
             # The reads without the mutation are also counted with other errors, so that both numbers are comparable
             num_others = counts[other] + sum(
                 counts[sequence]
                 for sequence, distance in distances.items()
-                if sequence not in supporting and distance <= max_errors
+                if sequence not in supporting | derived and distance <= max_errors
             )
             max_ratio = MIN_RATIO_OF_SUPPORTED_MUTATIONS
             is_in_homopolymer = length >= MIN_LENGTH_OF_HOMOPOLYMER
@@ -168,7 +186,7 @@ def retain_supported_mutations(
             if count / num_others >= max_ratio and not (
                 is_in_homopolymer and is_explained_by_errors(count, count + num_others, max_ratio)
             ):
-                retained |= supporting.intersection(replaced)
+                retained |= (supporting - derived).intersection(replaced)
     return {sequence: other for sequence, other in replacements.items() if sequence not in retained}
 
 
@@ -204,7 +222,7 @@ def find_replacements(
         nearest = [other for other, distance in distances.items() if distance == min(distances.values())]
         if len(nearest) == 1:
             replacements[sequence] = nearest[0]
-    return retain_supported_mutations(replacements, counts, loss_rates)
+    return retain_supported_mutations(replacements, counts, sequence_reference, loss_rates)
 
 
 def correct_alignments(

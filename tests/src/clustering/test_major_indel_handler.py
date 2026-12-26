@@ -200,3 +200,17 @@ def test_reads_with_and_without_the_mutation_are_counted_with_other_errors():
     counts |= Counter({major[:i] + "T" + major[i + 1 :]: 14 for i in (0, 2, 5, 6)})
     counts |= Counter({major[:i] + "G" + major[i + 1 :]: 14 for i in range(1, 21) if major[i] != "G"})
     assert find_replacements(counts, "GACA", LOSS_RATES) == dict.fromkeys(set(counts) - {major}, major)
+
+
+@pytest.mark.parametrize("num_control", [0, 600])
+def test_reads_of_the_control_allele_are_not_counted_as_reads_without_the_mutation(num_control):
+    """The control allele differs from the major allele by a 1-base deletion, and the minor allele has one more mutation."""
+    control = "TGCATCGACTACGTCAGTGACTAGC"
+    major = control[:12] + control[13:]
+    minor = major[:16] + "A" + major[17:]
+    positions = (1, 2, 3, 5, 7, 20, 21)
+    errors = [minor[:i] + ("T" if minor[i] != "T" else "G") + minor[i + 1 :] for i in positions]
+    counts = Counter({major: 370} | dict.fromkeys(errors, 4))
+    counts += Counter({control: num_control})
+    counts += Counter({control[:16] + "C" + control[17:]: 4 * bool(num_control)})  # An error in the control allele
+    assert not set(find_replacements(counts, control, LOSS_RATES)) & set(errors)
