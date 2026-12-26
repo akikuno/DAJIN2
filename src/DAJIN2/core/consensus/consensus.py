@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import groupby
 from pathlib import Path
 
@@ -22,8 +22,7 @@ def convert_to_percentage(
     """
     Convert sequences and mutations into percentages, annotating sequence errors as "SEQERROR".
 
-    The tags are sorted, with the match first, because the first one of the tags with the same percentage is selected as
-    the consensus. Otherwise, it depends on the order of the reads.
+    The tags are sorted, with the match first, so that their order does not depend on that of the reads.
     """
     # Transpose the midsv_tags to facilitate per-position processing
     midsv_tags_transposed = [list(cs) for cs in zip(*midsv_tags)]
@@ -76,6 +75,36 @@ def call_percentage(
     return adjust_to_100_percent(cons_percentage)
 
 
+def extract_tied_loci(cons_percentage: list[dict[str, float]]) -> list[int]:
+    """Return the loci at which two or more tags have the highest percentage."""
+    return [
+        i
+        for i, percentages in enumerate(cons_percentage)
+        if len(percentages) > 1 and list(percentages.values()).count(max(percentages.values())) > 1
+    ]
+
+
+def prioritize_common_tags(cons_percentages: list[list[dict[str, float]]], clust_allele: list[dict]) -> None:
+    """
+    Move the tag shared by more reads of all the clusters of the allele to the first when the tags have the same percentage.
+
+    The first one of the tags with the same percentage is selected as the consensus. A few reads with sequencing errors
+    would be reported as another allele if the tag was selected regardless of the other clusters.
+    """
+    loci = {i for cons_percentage in cons_percentages for i in extract_tied_loci(cons_percentage)}
+    if not loci:
+        return
+    counts = {i: Counter() for i in loci}
+    for read in clust_allele:
+        midsv_tags = read["MIDSV"].split(",")
+        for i, count in counts.items():
+            count[midsv_tags[i]] += 1
+    for cons_percentage in cons_percentages:
+        for i in extract_tied_loci(cons_percentage):
+            tags = sorted(cons_percentage[i], key=lambda tag: -counts[i][tag])  # Stable sort
+            cons_percentage[i] = {tag: cons_percentage[i][tag] for tag in tags}
+
+
 ###########################################################
 # main
 ###########################################################
@@ -89,17 +118,23 @@ def call_consensus(
     cons_midsv_tags = {}
 
     clust_downsampled.sort(key=lambda x: [x["ALLELE"], x["LABEL"]])
-    for (allele, label), group in groupby(clust_downsampled, key=lambda x: [x["ALLELE"], x["LABEL"]]):
-        clust = list(group)
+    cons_percentages_all = {}
+    for allele, group_allele in groupby(clust_downsampled, key=lambda x: x["ALLELE"]):
+        clust_allele = list(group_allele)
+        for label, group in groupby(clust_allele, key=lambda x: x["LABEL"]):
+            clust = list(group)
+            path_consensus = Path(tempdir, sample_name, "consensus", to_allele_key(allele), str(label))
+            cons_mutation_loci = fileio.load_pickle(Path(path_consensus, "mutation_loci.pickle"))
+            midsv_tags = [cs["MIDSV"].split(",") for cs in clust]
+            key = ConsensusKey(allele, label, clust[0]["PERCENT"])
+            cons_percentages_all[key] = call_percentage(midsv_tags, cons_mutation_loci, fasta_alleles[allele])
+        prioritize_common_tags(
+            [cons for key, cons in cons_percentages_all.items() if key.allele == allele], clust_allele
+        )
+
+    for key, cons_percentage in cons_percentages_all.items():
+        allele = key.allele
         allele_key = to_allele_key(allele)
-        sequence = fasta_alleles[allele]
-
-        path_consensus = Path(tempdir, sample_name, "consensus", allele_key, str(label))
-        cons_mutation_loci = fileio.load_pickle(Path(path_consensus, "mutation_loci.pickle"))
-
-        midsv_tags = [cs["MIDSV"].split(",") for cs in clust]
-        cons_percentage = call_percentage(midsv_tags, cons_mutation_loci, sequence)
-
         cons_midsv_tag = [max(cons, key=cons.get) for cons in cons_percentage]
 
         path_sv_midsv_tag = Path(tempdir, sample_name, "midsv", f"consensus_{allele_key}_midsv.jsonl")
@@ -109,8 +144,6 @@ def call_consensus(
             if allele.startswith("deletion"):
                 cons_midsv_tag = annotate_insertions_within_deletion(cons_midsv_tag, sv_midsv_tag)
 
-        percent = clust[0]["PERCENT"]
-        key = ConsensusKey(allele, label, percent)
         cons_percentages[key] = cons_percentage
         cons_sequences[key] = call_sequence(cons_percentage)
         cons_midsv_tags[key] = cons_midsv_tag
