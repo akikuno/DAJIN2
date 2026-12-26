@@ -160,7 +160,7 @@ def retain_supported_mutations(
         max_errors = calc_max_errors(other)
         sequences = [sequence for sequence in counts if sequence != other]
         distances = calc_distances(other, sequences, max_errors + 1)
-        alleles |= set(extract_other_alleles(other, sequences, distances, counts)) - replacements.keys()
+        alleles |= set(extract_other_alleles(other, sequences, distances, counts, loss_rates)) - replacements.keys()
         sequences = [sequence for sequence, distance in zip(sequences, distances) if distance <= max_errors + 1]
         distances = distances[distances <= max_errors + 1]
         num_reads = np.array([counts[sequence] for sequence in sequences])
@@ -212,7 +212,13 @@ def calc_distances(sequence: str, sequences: list[str], max_distance: int) -> np
     return cdist([sequence], sequences, scorer=Levenshtein.distance, score_cutoff=max_distance, dtype=np.int32)[0]
 
 
-def extract_other_alleles(other: str, sequences: list[str], distances: np.ndarray, counts: Counter) -> list[str]:
+def extract_other_alleles(
+    other: str,
+    sequences: list[str],
+    distances: np.ndarray,
+    counts: Counter,
+    loss_rates: dict[tuple[str, int], list[float]],
+) -> list[str]:
     """
     Return the sequences too frequent to be derived from `other` by two or more errors (e.g. a 3-base deletion).
 
@@ -224,16 +230,22 @@ def extract_other_alleles(other: str, sequences: list[str], distances: np.ndarra
     ]
     alleles = []
     for sequence in sorted(candidates, key=lambda sequence: -counts[sequence]):
-        if not any(is_derived_by_single_error(sequence, allele, counts) for allele in alleles):
+        if not any(is_derived_by_single_error(sequence, allele, counts, loss_rates) for allele in alleles):
             alleles.append(sequence)
     return alleles
 
 
-def is_derived_by_single_error(sequence: str, other: str, counts: Counter) -> bool:
-    return (
-        counts[sequence] < counts[other] * MAX_RATIO_OF_LOST_BASES
-        and Levenshtein.distance(sequence, other, score_cutoff=1) <= 1
-    )
+def is_derived_by_single_error(
+    sequence: str, other: str, counts: Counter, loss_rates: dict[tuple[str, int], list[float]]
+) -> bool:
+    """Return True when the number of the reads can be explained by the rate of the error."""
+    if Levenshtein.distance(sequence, other, score_cutoff=1) > 1:
+        return False
+    error_rate = MAX_RATIO_OF_ERRORS
+    homopolymer = find_misread_homopolymer(sequence, other)
+    if homopolymer is not None:
+        error_rate = max(error_rate, estimate_loss_rate(loss_rates, *homopolymer))
+    return is_explained_by_errors(counts[sequence], counts[sequence] + counts[other], error_rate)
 
 
 def calc_max_errors(sequence: str) -> int:
@@ -328,21 +340,16 @@ def find_replacements(
 
     @cache
     def get_other_alleles(other: str) -> list[str]:
-        return extract_other_alleles(other, ranked, get_distances(other), counts)
+        return extract_other_alleles(other, ranked, get_distances(other), counts, loss_rates)
 
     def get_alleles_to_exclude(sequence: str, other: str) -> list[str]:
         """
         Return the alleles whose reads must not be counted as those of the sequence or the other.
 
-        Those that can be derived from the sequence by a single error are not included.
+        An allele can be similar to the sequence (e.g. a 2-base deletion and the loss of one of the two bases). Its reads
+        are not counted even so, because they do not indicate that the reads of the sequence are of another allele.
         """
-        alleles = [
-            allele
-            for allele in get_other_alleles(other)
-            if allele not in replacements
-            and allele != sequence
-            and not is_derived_by_single_error(allele, sequence, counts)
-        ]
+        alleles = [allele for allele in get_other_alleles(other) if allele not in replacements and allele != sequence]
         return [*alleles, sequence_reference]
 
     replacements = {}

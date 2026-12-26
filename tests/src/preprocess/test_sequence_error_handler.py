@@ -1,3 +1,4 @@
+import random
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -85,3 +86,27 @@ def test_samples_without_usable_reads_are_reported(tmp_path):
 
     with pytest.raises(ValueError, match="Usable reads of sample aligned to the control allele: 0 "):
         detect_sequence_error_reads(ARGS, is_control=False)
+
+
+def test_removed_reads_do_not_depend_on_the_names_of_reads(tmp_path):
+    """The reads are sorted by their names, so that their order changes with the names."""
+    rng = random.Random(2)
+    # The numbers of unread bases vary continuously, so that the reads are not clearly divided into two groups
+    num_unknowns = [int(200 * rng.random() ** 3) for _ in range(200)]
+    results = []
+    for seed in range(8):
+        order = list(range(len(num_unknowns)))
+        random.Random(seed).shuffle(order)
+        ARGS = SimpleNamespace(tempdir=tmp_path / str(seed), sample_name="sample", control_name="control")
+        for name in ("control", "sample"):
+            path_midsv = Path(ARGS.tempdir, name, "midsv", to_allele_key("control"), f"{name}_midsv.jsonl")
+            path_midsv.parent.mkdir(parents=True)
+            records = [
+                {"QNAME": str(i), "MIDSV": ",".join(["=N"] * num_unknowns[i] + ["=A"] * (200 - num_unknowns[i]))}
+                for i in order
+            ]
+            fileio.write_jsonl(records, path_midsv)
+        detect_sequence_error_reads(ARGS, is_control=True)
+        path_qnames = Path(ARGS.tempdir, "control", "sequence_error", "qnames_without_error.txt")
+        results.append(set(path_qnames.read_text().splitlines()))
+    assert all(result == results[0] for result in results)

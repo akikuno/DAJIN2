@@ -318,3 +318,27 @@ def test_lost_bases_are_corrected_regardless_of_the_number_of_reads_with_a_large
     lost, minor = major[:14] + major[15:], major[:14] + major[17:]
     counts = Counter({major: 500, lost: 12}) + Counter({minor: num_minor})
     assert find_replacements(counts, "GACA", LOSS_RATES) == {lost: major}
+
+
+def test_reads_with_a_2base_deletion_are_not_counted_as_lost_bases():
+    """The sequence with a 2-base deletion is frequent relative to the one that lost a base, but not independent of it."""
+    major = "CTAGTCCGGCAGCTTTTGACGACTGATCAGCTAGCATGCA"
+    lost, minor = major[:13] + major[14:], major[:13] + major[15:]
+    counts = Counter({major: 139, lost: 13, minor: 6})
+    for sequence, num_reads in ((major, 658), (lost, 78), (minor, 59)):
+        errors = _create_single_errors(sequence, 1)
+        for i, error in enumerate(sorted(errors)):
+            counts[error] += num_reads // len(errors) + (i < num_reads % len(errors))
+    loss_rates = {("T", 4): [0.115] * 10}
+    replacements = find_replacements(counts, "GACA", loss_rates)
+    assert replacements[lost] == major
+    assert minor not in replacements
+
+
+@pytest.mark.parametrize("num_larger", [50, 51, 100])
+def test_lost_bases_are_corrected_when_there_are_alleles_with_two_larger_deletions(num_larger):
+    """The number of reads with the 3-base deletion does not change the evaluation of those that lost a base."""
+    major = "CTAGTCCGGCAGATTCAGGTACGACTGATCAG"
+    lost, minor, larger = major[:14] + major[15:], major[:13] + major[15:], major[:13] + major[16:]
+    counts = Counter({major: 500, lost: 15, minor: 25, larger: num_larger})
+    assert find_replacements(counts, "GACA", {("T", 2): [0.03] * 10}) == {lost: major}

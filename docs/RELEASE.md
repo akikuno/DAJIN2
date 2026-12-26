@@ -66,6 +66,8 @@
 
 - Fix additional mutations that were missed when all the reads have another mutation in common (e.g. all the reads have a substitution, and 40% of them have one more).
 
+- Fix the number of reads removed as sequencing errors, and therefore the percentages of alleles, depending on the names of the reads.
+
 - Fix the report depending on the order of alleles in the FASTA file when all the reads match two or more alleles equally well. An allele that no read supports could be reported as `intact` at 100%.
   When no read matches one of the designed alleles better than the others, these alleles are not used, and the reads are assigned to the next best allele, such as the control allele.
   A base different from both the control and the allele at the designed mutation (e.g. `C` where the control has `T` and the allele has `G`) is now included in the sequence of the allele when most of the reads of the allele have it.
