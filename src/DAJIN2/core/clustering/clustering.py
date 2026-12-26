@@ -82,6 +82,7 @@ def optimize_labels(X: spmatrix, coverage_sample: int, coverage_control: int) ->
 
     The score can decrease temporarily when BisectingKMeans divides a large cluster before a small but distinct one,
     so a few more numbers are examined. They are accepted only when the score evidently improves.
+    The maximum of the score is 1, so that a smaller improvement is required when the score is already close to it.
     """
     labels_best = [1 for _ in range(coverage_sample)]
     best_silhouette_score = -1
@@ -101,7 +102,7 @@ def optimize_labels(X: spmatrix, coverage_sample: int, coverage_control: int) ->
             break
 
         current_silhouette_score = calc_silhouette_score(X_unique, row_indices, labels_all)
-        min_improvement = MIN_IMPROVEMENT_AFTER_FAILURE if num_failures else 0
+        min_improvement = min(MIN_IMPROVEMENT_AFTER_FAILURE, (1 - best_silhouette_score) / 2) if num_failures else 0
         if current_silhouette_score > best_silhouette_score + min_improvement:
             labels_best = labels_sample
             best_silhouette_score = current_silhouette_score

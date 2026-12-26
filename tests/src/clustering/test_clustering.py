@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from scipy.sparse import csr_matrix
 
-from DAJIN2.core.clustering.clustering import determine_labels, extract_common_rows
+from DAJIN2.core.clustering.clustering import determine_labels, extract_common_rows, optimize_labels
 
 
 def _create_reads(*patterns: tuple[int, dict[int, float]], num_loci: int = 20) -> np.ndarray:
@@ -71,3 +71,14 @@ def test_labels_do_not_depend_on_the_order_of_reads():
         by_read = dict(zip(order.tolist(), labels))
         groups.append((by_read[100] == by_read[0], by_read[100] == by_read[60]))
     assert groups == [(True, False)] * 2
+
+
+def test_minor_alleles_are_found_when_the_silhouette_score_is_close_to_the_maximum():
+    """A few exceptional reads are divided first, and the improvement by the minor allele is less than 0.01."""
+    major = [98.0] * 5 + [0.0]
+    minor = [98.0] * 5 + [11.0]
+    exceptional = [[98.0, 0.0, 0.0, 98.0, 98.0, 0.0], [98.0, 98.0, 98.0, 0.0, 0.0, 0.0]]
+    rows = [major] * 820 + [minor] * 100 + exceptional + [[0.0] * 6] * 1000
+    labels = optimize_labels(csr_matrix(rows), 922, 1000)
+    assert len(set(labels[:820])) == len(set(labels[820:920])) == 1
+    assert labels[0] != labels[820]
