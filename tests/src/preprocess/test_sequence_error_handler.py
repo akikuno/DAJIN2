@@ -2,6 +2,7 @@ import random
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from DAJIN2.core.preprocess.error_correction.sequence_error_fastq import (
@@ -9,7 +10,10 @@ from DAJIN2.core.preprocess.error_correction.sequence_error_fastq import (
     format_fastq_record,
     split_fastq_records_by_qname,
 )
-from DAJIN2.core.preprocess.error_correction.sequence_error_handler import detect_sequence_error_reads
+from DAJIN2.core.preprocess.error_correction.sequence_error_handler import (
+    detect_sequence_error_reads,
+    split_control_reads,
+)
 from DAJIN2.utils import fileio
 from DAJIN2.utils.allele_handler import to_allele_key
 
@@ -110,3 +114,42 @@ def test_removed_reads_do_not_depend_on_the_names_of_reads(tmp_path):
         path_qnames = Path(ARGS.tempdir, "control", "sequence_error", "qnames_without_error.txt")
         results.append(set(path_qnames.read_text().splitlines()))
     assert all(result == results[0] for result in results)
+
+
+def test_control_split_keeps_identical_features_together():
+    assert not split_control_reads(np.array([[0.2, 2]] * 5)).any()
+
+
+@pytest.mark.parametrize(
+    "features",
+    [
+        [[0.1, 1], [0.4, 1], [0.4, 1], [0.1, 1]],
+        [[0.4, 1], [0.4, 4], [0.4, 4], [0.4, 1]],
+    ],
+)
+def test_each_control_feature_can_separate_reads(features):
+    assert split_control_reads(np.array(features)).tolist() == [False, True, True, False]
+
+
+def test_control_split_minimizes_error_among_axis_thresholds():
+    rng = np.random.default_rng(42)
+    for _ in range(40):
+        features = np.column_stack((rng.integers(0, 10, 30) / 10, rng.integers(1, 8, 30)))
+        labels = split_control_reads(features)
+
+        def error(mask, features=features):
+            return sum(np.sum((group - group.mean(axis=0)) ** 2) for group in (features[mask], features[~mask]))
+
+        candidates = [error(axis > value) for axis in features.T for value in np.unique(axis)[:-1]]
+        assert error(labels) == pytest.approx(min(candidates))
+        order = rng.permutation(len(features))
+        assert np.array_equal(split_control_reads(features[order]), labels[order])
+
+
+def test_control_rejects_reads_with_fewer_matches_even_when_their_runs_are_shorter(tmp_path):
+    args = SimpleNamespace(tempdir=tmp_path, control_name="control")
+    write_reads(tmp_path, "control", ["=N,=N,=A,=A,=A"] * 3 + ["=N,=A,=N,=A,=N"] * 2)
+    detect_sequence_error_reads(args, is_control=True)
+    output = tmp_path / "control" / "sequence_error"
+    assert (output / "qnames_without_error.txt").read_text().splitlines() == ["read0", "read1", "read2"]
+    assert float((output / "error_fraction.txt").read_text()) == 0.4

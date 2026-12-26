@@ -5,7 +5,6 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 import numpy as np
-from sklearn.cluster import KMeans
 from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import RBF, ConstantKernel, WhiteKernel
 from sklearn.linear_model import LogisticRegression
@@ -56,6 +55,33 @@ def extract_n_features(nm_tags: Iterable[str]) -> np.ndarray[np.float64]:
     return np.array(features)
 
 
+def split_control_reads(features: np.ndarray) -> np.ndarray:
+    """Split on either unread fraction or longest unread run, scoring both features.
+
+    Consider every threshold between distinct values on each axis. Maximizing
+    the between-group sum of squares minimizes the within-group sum of squares
+    among these splits. Sort ties on the other axis for repeatable summation.
+    """
+    n = len(features)
+    labels = np.zeros(n, dtype=bool)
+    best = -1.0
+    for axis in (1, 0):
+        order = np.lexsort((features[:, 1 - axis], features[:, axis]))
+        ordered = features[order]
+        cuts = np.flatnonzero(np.diff(ordered[:, axis])) + 1
+        if not cuts.size:
+            continue
+        sums = np.cumsum(ordered, axis=0)
+        lower = sums[cuts - 1]
+        delta = lower / cuts[:, None] - (sums[-1] - lower) / (n - cuts[:, None])
+        scores = cuts * (n - cuts) * np.sum(delta**2, axis=1)
+        index = np.argmax(scores)
+        if scores[index] > best:
+            best = scores[index]
+            labels = features[:, axis] >= ordered[cuts[index], axis]
+    return labels
+
+
 def detect_sequence_error_reads_in_control(ARGS) -> None:
     # Convert MIDSV tags to compact NM feature strings.
     midsv_control = load_midsv_on_control_allele(ARGS.tempdir, ARGS.control_name)
@@ -63,25 +89,18 @@ def detect_sequence_error_reads_in_control(ARGS) -> None:
     check_number_of_reads(len(reads), ARGS.control_name, min_reads=2)  # The reads are divided into two groups
     nm_tags, qnames = zip(*reads)
 
-    X = extract_n_features(nm_tags)
-    # The initial centers depend on the order of the reads, which are sorted by their names
-    order = np.lexsort(X.T)
-    labels = np.empty(len(X), dtype=int)
-    labels[order] = KMeans(n_clusters=2, random_state=1).fit_predict(X[order])
+    features = extract_n_features(nm_tags)
+    errors = split_control_reads(features)
+    if errors.any():
+        # The upper group can have longer runs but fewer unread bases overall.
+        matches = np.array([tag.count("M") for tag in nm_tags])
+        if np.median(matches[errors]) > np.median(matches[~errors]):
+            errors = ~errors
 
-    # Determine which label corresponds to the sequences with fewer matches and treat them as sequence errors.
-    match_counts = {0: [], 1: []}
-    for nm_tag, label in zip(nm_tags, labels):
-        match_counts[label].append(nm_tag.count("M"))
-
-    error_label = 0 if np.median(match_counts[0]) < np.median(match_counts[1]) else 1
-
-    # Collect QNAMEs of sequences with or without sequence errors
-    qnames_with_error = [qname for qname, label in zip(qnames, labels) if label == error_label]
-    qnames_without_error = [qname for qname, label in zip(qnames, labels) if label != error_label]
+    qnames_without_error = [qname for qname, error in zip(qnames, errors) if not error]
     check_number_of_reads(len(qnames_without_error), ARGS.control_name, min_reads=2)
 
-    error_fraction = len(qnames_with_error) / len(qnames)
+    error_fraction = np.count_nonzero(errors) / len(qnames)
 
     # Output QNAMEs of sequences with sequence errors and the fraction of sequence errors
     Path(ARGS.tempdir, ARGS.control_name, "sequence_error").mkdir(parents=True, exist_ok=True)
