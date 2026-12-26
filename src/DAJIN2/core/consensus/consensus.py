@@ -120,8 +120,8 @@ def select_observed_tags(
             mutations = sorted(convert_to_strandless_mutation(tag) for _, tag in known if tag[0] != "=")
             return (
                 -len(known),
-                -num_reads,
                 -sum(counts_allele[i][tag] for i, tag in known),
+                -num_reads,
                 len(mutations),
                 mutations,
                 known,
@@ -142,9 +142,9 @@ def prioritize_common_tags(
     Move one of the tags with the same percentage to the first, because the first one is selected as the consensus.
 
     When the tags are tied at two or more loci, they are selected from the combinations found in the reads of the cluster.
-    Otherwise, a sequence that no read has could be reported. The combinations supported by the same number of reads are
-    selected by all the clusters of the allele, because a few reads with sequencing errors would be reported as another
-    allele if the tag was selected regardless of the other clusters.
+    Otherwise, a sequence that no read has could be reported. The combination more common in all the clusters of the allele
+    is selected, because a few reads with sequencing errors would be reported as another allele if the tag was selected
+    regardless of the other clusters.
     """
     loci_by_cluster = [extract_tied_loci(cons_percentage) for cons_percentage in cons_percentages]
     counts_allele = {i: Counter() for loci in loci_by_cluster for i in loci}

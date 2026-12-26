@@ -116,6 +116,19 @@ def test_tied_tags_at_two_loci_are_selected_from_the_same_reads(others, expected
     assert results == expected
 
 
+def test_tied_tags_are_selected_by_the_other_clusters_when_the_reads_have_various_errors():
+    """Three reads share the deletions, whereas those without them have different errors at the other locus."""
+    mutation_loci = [{"-", "*"}] * 3
+    reads = ["-A,-C,=G"] * 3 + ["=A,=C,-G", "=A,=C,*GT", "=A,=C,=G", "-A,*CG,=G", "*AT,-C,=G"]
+    reads += ["=A,*CT,=G", "*AC,=C,=G"]
+    clusters = [[{"MIDSV": midsv} for midsv in midsvs] for midsvs in (reads, ["=A,=C,=G"] * 50)]
+    cons_percentages = [
+        call_percentage([read["MIDSV"].split(",") for read in cluster], mutation_loci, "ACG") for cluster in clusters
+    ]
+    prioritize_common_tags(cons_percentages, clusters, [mutation_loci] * 2, "ACG")
+    assert call_sequence(cons_percentages[0]) == "ACG"
+
+
 def test_tied_tags_are_selected_when_no_read_has_all_of_them():
     """Unknown bases and the tags that are not tied are complemented by the other reads."""
     reads = ["*CA,=N", "*CA,=N", "=C,=N", "=C,=N", "=N,*GA", "=N,*GA", "=N,=G", "=N,=G"]
