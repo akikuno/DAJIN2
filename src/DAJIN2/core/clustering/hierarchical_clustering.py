@@ -15,7 +15,12 @@ from sklearn.metrics.pairwise import euclidean_distances
 def calc_initial_costs(X_unique: csr_matrix, weights: np.ndarray) -> np.ndarray:
     """Return the increase of the within-cluster sum of squares when two rows are merged."""
     costs = euclidean_distances(X_unique, squared=True)
-    costs *= weights[:, None] * weights[None, :] / (weights[:, None] + weights[None, :])
+    # Limit temporary arrays to a block of rows instead of several full distance matrices.
+    block_size = 128
+    for start in range(0, len(weights), block_size):
+        block = slice(start, start + block_size)
+        w = weights[block, None]
+        costs[block] *= w * weights / (w + weights)
     np.fill_diagonal(costs, np.inf)
     return costs
 
