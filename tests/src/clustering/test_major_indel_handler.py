@@ -138,7 +138,8 @@ def test_minor_alleles_with_diverse_errors_are_kept():
 
 def test_regions_include_substitutions_only_when_they_are_close_to_each_other():
     assert extract_regions(_reads((100, {20: "*TA", 21: "*CG"})), COUNT_CONTROL) == [(10, 32)]
-    assert extract_regions(_reads((100, {15: "*AT", 21: "*CG"})), COUNT_CONTROL) == []
+    assert extract_regions(_reads((100, {15: "*AT", 25: "*CG"})), COUNT_CONTROL) == [(5, 36)]
+    assert extract_regions(_reads((100, {15: "*AT", 26: "*CG"})), COUNT_CONTROL) == []
     assert extract_regions(_reads((90, {20: "*TA"}), (10, {20: "*TA", 21: "*CG"})), COUNT_CONTROL) == []
 
 
@@ -226,3 +227,40 @@ def test_reads_of_another_major_allele_without_errors_are_not_counted(num_errors
     counts = Counter({major: 320, other: 330 - num_errors} | dict.fromkeys(errors, 5))
     counts += Counter({other[:4] + "G" + other[5:]: num_errors})
     assert not set(find_replacements(counts, "GACA", LOSS_RATES)) & set(errors)
+
+
+def _add_errors(sequence: str, positions: tuple[int, ...]) -> str:
+    return "".join(
+        {"A": "C", "C": "A", "G": "T", "T": "G"}[b] if i in positions else b for i, b in enumerate(sequence)
+    )
+
+
+def _create_single_errors(sequence: str, count: int) -> Counter:
+    """Each of the substitutions other than those near the homopolymer is found in the same number of reads."""
+    positions = [i for i in range(2, len(sequence) - 2) if not 13 <= i <= 24]
+    return Counter(
+        {sequence[:i] + base + sequence[i + 1 :]: count for i in positions for base in "ACGT" if base != sequence[i]}
+    )
+
+
+LONG_REGION = "CTAGTCCGGCCGTCCTGGGGAGGGCCTTGTTAAGTTTACGC"  # 41 bases
+
+
+def test_lost_bases_are_evaluated_with_the_reads_that_have_other_errors():
+    """The exact sequences are few in a long region, so that their ratio (30 / 117) is higher than the rate by chance."""
+    lost = LONG_REGION[:16] + LONG_REGION[17:]
+    loss_rates = {("G", 4): [0.12] * 10}
+    counts = Counter({LONG_REGION: 117, lost: 30}) + _create_single_errors(LONG_REGION, 3)
+    assert find_replacements(counts, "GACA", loss_rates)[lost] == LONG_REGION
+    # A true minor allele is also frequent among the reads with other errors
+    counts += _create_single_errors(lost, 1)
+    assert lost not in find_replacements(counts, "GACA", loss_rates)
+
+
+def test_reads_with_three_or_more_scattered_errors_are_corrected():
+    scattered, block = _add_errors(LONG_REGION, (4, 18, 33)), _add_errors(LONG_REGION, (17, 18, 19))
+    counts = Counter({LONG_REGION: 200, scattered: 2, block: 2})
+    assert find_replacements(counts, "GACA", LOSS_RATES) == {scattered: LONG_REGION}
+    # The reads can be derived from a minor allele that is as similar to them
+    counts += Counter({_add_errors(LONG_REGION, (4, 10, 18, 26, 33)): 5})
+    assert scattered not in find_replacements(counts, "GACA", LOSS_RATES)

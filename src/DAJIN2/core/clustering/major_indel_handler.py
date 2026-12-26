@@ -6,7 +6,6 @@ from itertools import groupby
 from rapidfuzz.distance import Levenshtein
 
 from DAJIN2.core.clustering.homopolymer_error_handler import (
-    MAX_LOSS_RATE,
     estimate_loss_rate,
     is_explained_by_errors,
 )
@@ -23,11 +22,12 @@ The sequence without mutations is not replaced, because it can be derived from u
 """
 
 MIN_PERCENT_OF_MAJOR_MUTATIONS = 20
-MAX_DISTANCE_OF_SUBSTITUTIONS = 5
+MAX_DISTANCE_OF_SUBSTITUTIONS = 10
 NUM_BASES_AROUND_MUTATIONS = 10
 MAX_LENGTH_OF_REGION = 100
 MAX_DISTANCE = 2
 MAX_RATIO_OF_ERRORS = 0.03
+MAX_RATIO_OF_LOST_BASES = 0.5  # Homopolymers whose bases are lost more frequently are regarded as mutations
 MIN_LENGTH_OF_HOMOPOLYMER = 3
 MAX_RATIO_OF_OTHER_ERRORS = 0.1  # The other errors of the reads that have a mutation, relative to the length
 MIN_RATIO_OF_SUPPORTED_MUTATIONS = 0.05  # The sum of the reads that have the mutation and any other errors
@@ -149,7 +149,7 @@ def retain_supported_mutations(
         min_count = counts[other] * MIN_RATIO_OF_SUPPORTED_MUTATIONS
         alleles = {sequence for sequence in counts if sequence not in replacements and counts[sequence] >= min_count}
         alleles |= set(replacements.values()) | {sequence_reference}
-        max_errors = max(MAX_DISTANCE, int(len(other) * MAX_RATIO_OF_OTHER_ERRORS))
+        max_errors = calc_max_errors(other)
         distances = {sequence: Levenshtein.distance(other, sequence) for sequence in counts if sequence != other}
         distances = {sequence: distance for sequence, distance in distances.items() if distance <= max_errors + 1}
         replaced = [sequence for sequence in distances if replacements.get(sequence) == other]
@@ -193,15 +193,67 @@ def retain_supported_mutations(
     return {sequence: other for sequence, other in replacements.items() if sequence not in retained}
 
 
-def is_misread(sequence: str, other: str, counts: Counter, loss_rates: dict[tuple[str, int], list[float]]) -> bool:
-    """Return True when the sequence is so infrequent that it can be derived from the other by errors."""
+def calc_max_errors(sequence: str) -> int:
+    """Return the maximum number of errors in a read. Long regions contain more errors."""
+    return max(MAX_DISTANCE, int(len(sequence) * MAX_RATIO_OF_OTHER_ERRORS))
+
+
+def count_nearest_reads(sequence: str, other: str, sequence_reference: str, counts: Counter) -> tuple[int, int]:
+    """Count the reads closest to the sequence and those closest to the other, regardless of their other errors."""
+    num_sequence = num_other = 0
+    max_errors = calc_max_errors(other)
+    for read, count in counts.items():
+        distance = Levenshtein.distance(read, sequence, score_cutoff=max_errors)
+        distance_other = Levenshtein.distance(read, other, score_cutoff=max_errors)
+        nearest = min(distance, distance_other)
+        if nearest > max_errors or Levenshtein.distance(read, sequence_reference, score_cutoff=nearest) < nearest:
+            continue
+        num_sequence += count * (distance < distance_other)
+        num_other += count * (distance_other < distance)
+    return num_sequence, num_other
+
+
+def is_misread(
+    sequence: str,
+    other: str,
+    counts: Counter,
+    sequence_reference: str,
+    loss_rates: dict[tuple[str, int], list[float]],
+) -> bool:
+    """
+    Return True when the sequence is so infrequent that it can be derived from the other by errors.
+
+    In long regions, only a small part of the reads have no other errors, and their numbers vary by chance. The loss of a
+    base in a homopolymer is therefore evaluated together with the reads that have other errors.
+    """
     if counts[sequence] < counts[other] * MAX_RATIO_OF_ERRORS:
         return True
     homopolymer = find_misread_homopolymer(sequence, other)
     if homopolymer is None:
         return False
     loss_rate = max(MAX_RATIO_OF_ERRORS, estimate_loss_rate(loss_rates, *homopolymer))
-    return is_explained_by_errors(counts[sequence], counts[sequence] + counts[other], loss_rate)
+    num_sequence, num_other = count_nearest_reads(sequence, other, sequence_reference, counts)
+    return is_explained_by_errors(num_sequence, num_sequence + num_other, loss_rate)
+
+
+def has_scattered_errors(sequence: str, other: str, distance: int, frequent_sequences: list[str]) -> bool:
+    """
+    Return True when the read has more errors than `MAX_DISTANCE` but no sign of another allele.
+
+    Three or more consecutive mutated bases are hardly derived from errors. The read can be derived from any of the more
+    frequent sequences (e.g. a minor allele) when they are as similar to the read as `other`.
+    """
+    if any(
+        max(x.src_end - x.src_start, x.dest_end - x.dest_start) > MAX_DISTANCE
+        for x in Levenshtein.opcodes(other, sequence)
+        if x.tag != "equal"
+    ):
+        return False
+    return all(
+        Levenshtein.distance(sequence, frequent, score_cutoff=distance) > distance
+        for frequent in frequent_sequences
+        if frequent != other
+    )
 
 
 def find_replacements(
@@ -215,16 +267,26 @@ def find_replacements(
             continue
         distances = {}
         for other in ranked:
-            if counts[sequence] >= counts[other] * MAX_LOSS_RATE:
+            if counts[sequence] >= counts[other] * MAX_RATIO_OF_LOST_BASES:
                 break
             if other in replacements:
                 continue
-            distance = Levenshtein.distance(sequence, other, score_cutoff=MAX_DISTANCE)
-            if distance <= MAX_DISTANCE and is_misread(sequence, other, counts, loss_rates):
+            max_errors = calc_max_errors(other)
+            distance = Levenshtein.distance(sequence, other, score_cutoff=max_errors)
+            if distance <= max_errors and is_misread(sequence, other, counts, sequence_reference, loss_rates):
                 distances[other] = distance
         nearest = [other for other, distance in distances.items() if distance == min(distances.values())]
-        if len(nearest) == 1:
-            replacements[sequence] = nearest[0]
+        if len(nearest) != 1:
+            continue
+        if distances[nearest[0]] > MAX_DISTANCE:
+            frequent_sequences = [
+                other for other in ranked if counts[other] > counts[sequence] and other not in replacements
+            ]
+            if not has_scattered_errors(
+                sequence, nearest[0], distances[nearest[0]], [*frequent_sequences, sequence_reference]
+            ):
+                continue
+        replacements[sequence] = nearest[0]
     return retain_supported_mutations(replacements, counts, sequence_reference, loss_rates)
 
 
