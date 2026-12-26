@@ -326,6 +326,11 @@ def execute_sample(arguments: dict):
             )
         ),
     )
+    outcomes = report.outcome_evaluator.evaluate_outcomes(
+        {name.split("|")[0].capitalize(): sequence for name, sequence in cons_sequences.items()},
+        {allele: seq for allele, seq in ARGS.fasta_alleles.items() if not allele.endswith("_DAJIN2predicted")},
+    )
+    reliability = {label: outcomes[label] | indicators for label, indicators in reliability.items()}
     fileio.save_pickle(reliability, Path(ARGS.tempdir, ARGS.sample_name, "consensus", "reliability.pickle"))
 
     # FASTA

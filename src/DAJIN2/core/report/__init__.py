@@ -6,6 +6,7 @@ from .._lazy_import import LazyExportMap, list_lazy_exports, load_lazy_export
 
 _LAZY_EXPORTS: LazyExportMap = {
     "bam_exporter": (".bam_exporter", None),
+    "outcome_evaluator": (".outcome_evaluator", None),
     "reliability_evaluator": (".reliability_evaluator", None),
     "sequence_exporter": (".sequence_exporter", None),
     "vcf_exporter": (".vcf_exporter", None),

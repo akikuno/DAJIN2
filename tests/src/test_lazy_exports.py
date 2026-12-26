@@ -33,5 +33,11 @@ def test_report_package_defers_bam_exporter_until_attribute_access():
 
     assert "DAJIN2.core.report.bam_exporter" not in sys.modules
     assert "DAJIN2.core.report.sequence_exporter" not in sys.modules
-    assert report.__all__ == ["bam_exporter", "reliability_evaluator", "sequence_exporter", "vcf_exporter"]
+    assert report.__all__ == [
+        "bam_exporter",
+        "outcome_evaluator",
+        "reliability_evaluator",
+        "sequence_exporter",
+        "vcf_exporter",
+    ]
     assert "sequence_exporter" in dir(report)
