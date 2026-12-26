@@ -422,7 +422,7 @@ When executed, your default web browser will open and display the following GUI 
 
 # 📈 Reports
 
-Upon completion of DAJIN2 processing, a directory named `DAJIN_Results/{NAME}` is generated.  
+DAJIN2 creates `DAJIN_Results/{NAME}` in the directory where you started the command. The completion message shows the full path to the report directory.
 Inside the `DAJIN_Results/{NAME}` directory, the following files can be found:  
 
 ```
