@@ -342,3 +342,27 @@ def test_lost_bases_are_corrected_when_there_are_alleles_with_two_larger_deletio
     lost, minor, larger = major[:14] + major[15:], major[:13] + major[15:], major[:13] + major[16:]
     counts = Counter({major: 500, lost: 15, minor: 25, larger: num_larger})
     assert find_replacements(counts, "GACA", {("T", 2): [0.03] * 10}) == {lost: major}
+
+
+@pytest.mark.parametrize("num_larger", [130, 236, 237, 238, 239, 400])
+def test_lost_bases_are_corrected_when_a_2base_deletion_can_be_derived_from_a_3base_deletion(num_larger):
+    """The reads with the 2-base deletion are not those of the 1-base deletion, whichever allele they are derived from."""
+    major = "GATCAGCCTTTTGACGATCAG"
+    lost, minor, larger = (major[:8] + major[8 + n :] for n in (1, 2, 3))
+    counts = Counter({major: 300, lost: 34, minor: 15, larger: num_larger})
+    replacements = find_replacements(counts, "GACA", {("T", 4): [0.0909] * 11})
+    assert replacements.get(lost) == major
+
+
+def test_replacements_do_not_depend_on_the_order_of_sequences_with_the_same_number_of_reads():
+    major = "TACAATCGGCTGAAGATTCCGGTCTTTTATGCTGCTTGTC"
+    lost = major.replace("GATTCC", "GATCC")
+    minor = lost.replace("CTGAAG", "CTGCAG")
+    minor_insertion = minor.replace("CTTTTA", "CTTTTTA")
+    counts = {major: 90, lost: 4, minor: 3, minor_insertion: 3}
+    loss_rates = {("T", 5): [0.15] * 10, ("T", 2): [0.03] * 10}
+    results = [
+        find_replacements(Counter(dict(items)), "GACA", loss_rates)
+        for items in (counts.items(), reversed(counts.items()))
+    ]
+    assert results[0] == results[1]

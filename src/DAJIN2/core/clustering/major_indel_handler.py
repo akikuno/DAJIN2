@@ -160,7 +160,7 @@ def retain_supported_mutations(
         max_errors = calc_max_errors(other)
         sequences = [sequence for sequence in counts if sequence != other]
         distances = calc_distances(other, sequences, max_errors + 1)
-        alleles |= set(extract_other_alleles(other, sequences, distances, counts, loss_rates)) - replacements.keys()
+        alleles |= set(extract_other_alleles(other, sequences, distances, counts)) - replacements.keys()
         sequences = [sequence for sequence, distance in zip(sequences, distances) if distance <= max_errors + 1]
         distances = distances[distances <= max_errors + 1]
         num_reads = np.array([counts[sequence] for sequence in sequences])
@@ -212,33 +212,25 @@ def calc_distances(sequence: str, sequences: list[str], max_distance: int) -> np
     return cdist([sequence], sequences, scorer=Levenshtein.distance, score_cutoff=max_distance, dtype=np.int32)[0]
 
 
-def extract_other_alleles(
-    other: str,
-    sequences: list[str],
-    distances: np.ndarray,
-    counts: Counter,
-    loss_rates: dict[tuple[str, int], list[float]],
-) -> list[str]:
-    """
-    Return the sequences too frequent to be derived from `other` by two or more errors (e.g. a 3-base deletion).
-
-    Those that can be derived from a more frequent one of them by a single error are not included.
-    """
+def extract_other_alleles(other: str, sequences: list[str], distances: np.ndarray, counts: Counter) -> list[str]:
+    """Return the sequences too frequent to be derived from `other` by two or more errors (e.g. a 3-base deletion)."""
     min_count = max(MIN_NUM_READS_OF_ALLELE, counts[other] * MIN_RATIO_OF_ALLELE)
-    candidates = [
+    return [
         sequence for sequence, distance in zip(sequences, distances) if distance > 1 and counts[sequence] >= min_count
     ]
-    alleles = []
-    for sequence in sorted(candidates, key=lambda sequence: -counts[sequence]):
-        if not any(is_derived_by_single_error(sequence, allele, counts, loss_rates) for allele in alleles):
-            alleles.append(sequence)
-    return alleles
 
 
 def is_derived_by_single_error(
     sequence: str, other: str, counts: Counter, loss_rates: dict[tuple[str, int], list[float]]
 ) -> bool:
-    """Return True when the number of the reads can be explained by the rate of the error."""
+    """
+    Return True when the number of the reads can be explained by the rate of the error.
+
+    The sequences with the same number of reads are not derived from each other, so that the result does not depend on
+    the order of the reads.
+    """
+    if counts[sequence] >= counts[other]:
+        return False
     if Levenshtein.distance(sequence, other, score_cutoff=1) > 1:
         return False
     error_rate = MAX_RATIO_OF_ERRORS
@@ -340,16 +332,25 @@ def find_replacements(
 
     @cache
     def get_other_alleles(other: str) -> list[str]:
-        return extract_other_alleles(other, ranked, get_distances(other), counts, loss_rates)
+        return extract_other_alleles(other, ranked, get_distances(other), counts)
 
     def get_alleles_to_exclude(sequence: str, other: str) -> list[str]:
         """
         Return the alleles whose reads must not be counted as those of the sequence or the other.
 
         An allele can be similar to the sequence (e.g. a 2-base deletion and the loss of one of the two bases). Its reads
-        are not counted even so, because they do not indicate that the reads of the sequence are of another allele.
+        are not counted even so, because they do not indicate that the reads of the sequence are of another allele. This
+        also applies to a sequence that can be derived from an allele other than the evaluated one by an error.
+        When the evaluated sequence itself is too frequent to be derived from the other by errors, the sequences derived
+        from it by an error are counted as its reads.
         """
-        alleles = [allele for allele in get_other_alleles(other) if allele not in replacements and allele != sequence]
+        alleles = [allele for allele in get_other_alleles(other) if allele not in replacements]
+        if sequence in alleles:
+            alleles = [
+                allele
+                for allele in alleles
+                if allele != sequence and not is_derived_by_single_error(allele, sequence, counts, loss_rates)
+            ]
         return [*alleles, sequence_reference]
 
     replacements = {}

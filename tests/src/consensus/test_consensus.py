@@ -1,7 +1,12 @@
+from itertools import permutations
+
+import pytest
+
 from src.DAJIN2.core.consensus.consensus import (
     adjust_to_100_percent,
     call_percentage,
 )
+from src.DAJIN2.utils.midsv_handler import call_sequence
 
 ###########################################################
 # adjust_to_100_percent
@@ -47,3 +52,18 @@ def test_call_percentage_retains_inversion_at_sequence_errors():
         {"=a": 100.0},
         {"=t": 100.0},
     ]
+
+
+@pytest.mark.parametrize(
+    "tags, expected",
+    [
+        (["*GA", "*GC", "=G"], "G"),
+        (["-G", "=G"], "G"),
+        (["*GC", "*GA"], "A"),
+        (["-G", "*GA", "*GA"], "A"),
+    ],
+)
+def test_consensus_does_not_depend_on_the_order_of_reads(tags, expected):
+    for reads in permutations(tags):
+        cons_percentage = call_percentage([[tag] for tag in reads], [{"-", "*"}], "G")
+        assert call_sequence(cons_percentage) == expected

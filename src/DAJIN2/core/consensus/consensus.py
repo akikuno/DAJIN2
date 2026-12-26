@@ -21,6 +21,9 @@ def convert_to_percentage(
 ) -> list[dict[str, float]]:
     """
     Convert sequences and mutations into percentages, annotating sequence errors as "SEQERROR".
+
+    The tags are sorted, with the match first, because the first one of the tags with the same percentage is selected as
+    the consensus. Otherwise, it depends on the order of the reads.
     """
     # Transpose the midsv_tags to facilitate per-position processing
     midsv_tags_transposed = [list(cs) for cs in zip(*midsv_tags)]
@@ -35,7 +38,7 @@ def convert_to_percentage(
                 if operator not in mut_loci:
                     cs = f"={nucleotide.lower()}" if is_inversion_tag(cs) else f"={nucleotide.upper()}"
             count_cs[cs] += 1 / coverage * 100
-        cons_percentage.append(dict(count_cs))
+        cons_percentage.append(dict(sorted(count_cs.items(), key=lambda item: (item[0][0] != "=", item[0]))))
 
     return cons_percentage
 
