@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import math
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 
 from DAJIN2.core.clustering.homopolymer_error_handler import estimate_loss_rate, is_explained_by_errors
@@ -354,44 +355,79 @@ def restore_reversions(
     """
     Replace the bases misread as those of the control with the substitutions that most of the reads have.
 
+    Reads that have the original bases at a set of the substitutions can be derived from the reads that differ from them
+    only at one of these loci. The errors expected from all such groups of reads are summed up. Thus, reads that lack two
+    linked substitutions are not modified, because reads that lack only one of them are too rare to produce the former by
+    a single error. Only reads with the substitution itself are counted, because other bases and unread bases (N) do not
+    become the original base by the same error. Loci with such bases are not compared.
     The rate of the errors varies between loci, so that twice the average rate is allowed.
-    Reads that lack two or more of the substitutions are not modified, because errors rarely occur at both of them.
-    `loci_corrected` have already been corrected together with other mutations, and are used only to count the lacks.
+    `loci_corrected` have already been corrected together with other mutations.
     The input reads are not modified.
     """
-    substitutions = {
-        locus: substitution
-        for locus, (substitution, ratio) in extract_major_substitutions(reads, mutation_loci).items()
-        if ratio > 0.5
-    }
-    if not substitutions:
-        return reads
-
-    loci_by_read = []
-    num_substituted, num_original = Counter(), Counter()
+    substitutions = extract_major_substitutions(reads, mutation_loci)
+    loci = sorted(substitutions)
+    # The k-th bit from the lowest is 1 when the read has the original base at the k-th locus.
+    # The bits of the substitutions follow those of the original bases. Neither is 1 when the read has other bases.
+    num_loci = len(loci)
+    states_by_read = []
     for read in reads:
         midsv_tags = read["MIDSV"].split(",")
-        loci = [i for i, substitution in substitutions.items() if midsv_tags[i] == f"={substitution[1]}"]
-        num_substituted.update(i for i, substitution in substitutions.items() if midsv_tags[i] == substitution)
-        num_original.update(loci)
-        loci_by_read.append(loci)
+        states = 0
+        for k, i in enumerate(loci):
+            if midsv_tags[i] == substitutions[i][0]:
+                states |= 1 << (num_loci + k)
+            elif midsv_tags[i] == f"={substitutions[i][0][1]}":
+                states |= 1 << k
+        states_by_read.append(states)
+    counts = Counter(states_by_read)
 
-    reversions = set()
-    for i, substitution in substitutions.items():
+    error_rates_by_index = {}
+    for k, i in enumerate(loci):
+        substitution, ratio = substitutions[i]
         error_rate = error_rates.get(f"*{substitution[2]}{substitution[1]}", 0) * MIN_RATIO_TO_EXPECTED
-        num_reads = num_original[i] + num_substituted[i]
-        if (
-            i not in loci_corrected
-            and num_original[i]
-            and is_explained_by_errors(num_original[i], num_reads, error_rate)
-        ):
-            reversions.add(i)
+        if ratio > 0.5 and i not in loci_corrected and error_rate:
+            error_rates_by_index[k] = error_rate
+
+    # The reads with the same compared loci are evaluated together, so that only one table of counts is in memory
+    states_by_compared_loci = defaultdict(list)
+    for states in counts:
+        if any(states >> k & 1 for k in error_rates_by_index):
+            compared = (states | states >> num_loci) & ((1 << num_loci) - 1)
+            states_by_compared_loci[compared | compared << num_loci].append(states)
+
+    reversions = {}
+    for compared, group in states_by_compared_loci.items():
+        counts_compared = Counter()
+        for states, count in counts.items():
+            counts_compared[states & compared] += count
+        for states in group:
+            parents = {}
+            for k, error_rate in error_rates_by_index.items():
+                if states >> k & 1:
+                    num_parents = counts_compared[states ^ (1 << k) ^ (1 << (num_loci + k))]
+                    if num_parents:
+                        parents[loci[k]] = (num_parents * error_rate, num_parents)
+            if not parents:
+                continue
+            num_original = counts_compared[states]
+            num_expected = sum(expected for expected, _ in parents.values())
+            num_parents = sum(num for _, num in parents.values())
+            max_expected = max(expected for expected, _ in parents.values())
+            most_probable = [i for i, (expected, _) in parents.items() if math.isclose(expected, max_expected)]
+            # The group from which the reads are derived is unknown when two groups are equally probable
+            if (
+                len(most_probable) == 1
+                and num_original < num_parents
+                and is_explained_by_errors(num_original, num_original + num_parents, num_expected / num_parents)
+            ):
+                reversions[states] = most_probable[0]
 
     restored = []
-    for read, loci in zip(reads, loci_by_read):
-        if len(loci) == 1 and loci[0] in reversions:
+    for read, states in zip(reads, states_by_read):
+        if states in reversions:
+            locus = reversions[states]
             midsv_tags = read["MIDSV"].split(",")
-            midsv_tags[loci[0]] = substitutions[loci[0]]
+            midsv_tags[locus] = substitutions[locus][0]
             read = read | {"MIDSV": ",".join(midsv_tags)}
         restored.append(read)
     return restored

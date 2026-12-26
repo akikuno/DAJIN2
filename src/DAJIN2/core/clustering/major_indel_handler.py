@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
+from functools import cache, lru_cache
 from itertools import groupby
 
+import numpy as np
 from rapidfuzz.distance import Levenshtein
+from rapidfuzz.process import cdist
 
 from DAJIN2.core.clustering.homopolymer_error_handler import (
-    MAX_LOSS_RATE,
     estimate_loss_rate,
     is_explained_by_errors,
 )
@@ -23,12 +26,18 @@ The sequence without mutations is not replaced, because it can be derived from u
 """
 
 MIN_PERCENT_OF_MAJOR_MUTATIONS = 20
-MAX_DISTANCE_OF_SUBSTITUTIONS = 5
+MAX_DISTANCE_OF_SUBSTITUTIONS = 10
 NUM_BASES_AROUND_MUTATIONS = 10
 MAX_LENGTH_OF_REGION = 100
 MAX_DISTANCE = 2
 MAX_RATIO_OF_ERRORS = 0.03
+MAX_RATIO_OF_LOST_BASES = 0.5  # Homopolymers whose bases are lost more frequently are regarded as mutations
 MIN_LENGTH_OF_HOMOPOLYMER = 3
+MIN_LENGTH_OF_REPEATED_BASES = 2
+MAX_RATIO_OF_OTHER_ERRORS = 0.1  # The other errors of the reads that have a mutation, relative to the length
+MAX_NUM_CACHED_SEQUENCES = 256
+MIN_NUM_READS_OF_ALLELE = 3
+MIN_RATIO_OF_ALLELE = 0.02  # Relative to the reads of the more frequent sequence
 MIN_RATIO_OF_SUPPORTED_MUTATIONS = 0.05  # The sum of the reads that have the mutation and any other errors
 
 
@@ -88,7 +97,7 @@ def find_misread_homopolymer(sequence: str, other: str) -> tuple[str, int] | Non
     if len(differences) != 1:
         return None
     base, length_other, length = differences[0]
-    if length != length_other - 1 or length_other < MIN_LENGTH_OF_HOMOPOLYMER:
+    if length != length_other - 1 or length_other < MIN_LENGTH_OF_REPEATED_BASES:
         return None
     return base, length_other
 
@@ -103,59 +112,209 @@ def get_length_of_homopolymer(sequence: str, position: int, base: str) -> int:
     return end - start
 
 
-def extract_mutations(other: str, sequence: str) -> set[tuple[str, str, int, str, int]]:
-    """Return {(other, type, position on `other`, base, length of the homopolymer)} that change `other` to `sequence`."""
-    mutations = set()
-    for tag, position, position_sequence in Levenshtein.editops(other, sequence):
-        base = other[position] if tag == "delete" else sequence[position_sequence]
-        length = get_length_of_homopolymer(other, position, base) if tag == "delete" else 0
-        mutations.add((other, tag, position, base, length))
+def extract_mutations(other: str, sequence: str) -> dict[str, tuple[str, int]]:
+    """
+    Return {`other` with one of the differences: (base, length of the homopolymer from which the base is deleted)}.
+
+    Mutations are represented by the resulting sequences, because the same mutation can be aligned to different positions
+    (e.g. a deletion in a homopolymer). The sequences are aligned from both ends, so that the mutations do not depend on
+    the strand of the allele.
+    """
+    mutations = {}
+    for step in (1, -1):
+        original, mutated = other[::step], sequence[::step]
+        for tag, position, position_mutated in Levenshtein.editops(original, mutated):
+            if tag == "delete":
+                base = original[position]
+                length = get_length_of_homopolymer(original, position, base)
+                variant = original[:position] + original[position + 1 :]
+            else:
+                base, length = mutated[position_mutated], 0
+                variant = original[:position] + base + original[position + (tag == "replace") :]
+            mutations[variant[::step]] = (base, length)
     return mutations
 
 
 def retain_supported_mutations(
-    replacements: dict[str, str], counts: Counter, loss_rates: dict[tuple[str, int], list[float]]
+    replacements: dict[str, str],
+    counts: Counter,
+    sequence_reference: str,
+    loss_rates: dict[tuple[str, int], list[float]],
 ) -> dict[str, str]:
     """
     Exclude the sequences with a mutation that is too frequent to be an error.
 
     Reads of a minor allele can have different errors, so that each sequence is infrequent but they share a mutation.
+    A sequence has the mutation when it is closer to `other` with the mutation than to `other`.
     The reads are counted regardless of whether their sequences are replaced, because the sequence of the minor allele
     without other errors can be frequent enough not to be replaced.
+    The reads of another allele (e.g. the control allele when `other` has a 1-base deletion) are not counted, because
+    their number does not indicate how frequently errors occur in the reads of `other`. Another allele is a sequence that
+    is not replaced and is as frequent as the supported mutations, even if none of its reads have errors.
     """
-    mutations = {}
-    num_reads = Counter()
+    retained = set()
     for other in set(replacements.values()):
-        for sequence, count in counts.items():
-            if sequence == other or Levenshtein.distance(other, sequence, score_cutoff=MAX_DISTANCE) > MAX_DISTANCE:
-                continue
-            mutations_sequence = extract_mutations(other, sequence)
-            num_reads.update(dict.fromkeys(mutations_sequence, count))
-            if replacements.get(sequence) == other:
-                mutations[sequence] = mutations_sequence
+        min_count = counts[other] * MIN_RATIO_OF_SUPPORTED_MUTATIONS
+        alleles = {sequence for sequence in counts if sequence not in replacements and counts[sequence] >= min_count}
+        alleles |= set(replacements.values()) | {sequence_reference}
+        max_errors = calc_max_errors(other)
+        sequences = [sequence for sequence in counts if sequence != other]
+        distances = calc_distances(other, sequences, max_errors + 1)
+        alleles |= set(extract_other_alleles(other, sequences, distances, counts)) - replacements.keys()
+        sequences = [sequence for sequence, distance in zip(sequences, distances) if distance <= max_errors + 1]
+        distances = distances[distances <= max_errors + 1]
+        num_reads = np.array([counts[sequence] for sequence in sequences])
+        is_replaced = np.array([replacements.get(sequence) == other for sequence in sequences])
+        indexes = {sequence: i for i, sequence in enumerate(sequences)}
+        mutations = {}
+        for sequence, replaced in zip(sequences, is_replaced):
+            if replaced:
+                mutations |= extract_mutations(other, sequence)
+        distances_to_alleles = [
+            (indexes.get(allele), calc_distances(allele, sequences, max_errors + 1)) for allele in alleles - {other}
+        ]
 
-    supported = set()
-    for mutation, count in num_reads.items():
-        other, _, _, base, length = mutation
-        max_ratio = MIN_RATIO_OF_SUPPORTED_MUTATIONS
-        if length >= MIN_LENGTH_OF_HOMOPOLYMER:
-            max_ratio = max(max_ratio, estimate_loss_rate(loss_rates, base, length))
-        if count / counts[other] >= max_ratio and not (
-            length >= MIN_LENGTH_OF_HOMOPOLYMER and is_explained_by_errors(count, count + counts[other], max_ratio)
-        ):
-            supported.add(mutation)
-    return {sequence: other for sequence, other in replacements.items() if supported.isdisjoint(mutations[sequence])}
+        for variant, (base, length) in mutations.items():
+            distances_to_variant = calc_distances(variant, sequences, max_errors + 1)
+            supporting = distances_to_variant < distances
+            # Sequences closer to another allele without the mutation are derived from it
+            derived = np.zeros(len(sequences), dtype=bool)
+            is_of_allele = np.zeros(len(sequences), dtype=bool)
+            for index, distances_to_allele in distances_to_alleles:
+                if index is None or not supporting[index]:
+                    derived |= distances_to_allele < distances
+                if length:
+                    is_of_allele |= distances_to_allele < distances_to_variant
+            supporting &= ~derived
+            # The reads without the mutation are also counted with other errors, so that both numbers are comparable
+            num_others = counts[other] + int(num_reads[~(supporting | derived) & (distances <= max_errors)].sum())
+            max_ratio = loss_rate = MIN_RATIO_OF_SUPPORTED_MUTATIONS
+            is_in_homopolymer = length >= MIN_LENGTH_OF_HOMOPOLYMER
+            if is_in_homopolymer:
+                # The minimum ratio is not a rate of errors, so that it is not used for the test
+                loss_rate = max(MAX_RATIO_OF_ERRORS, estimate_loss_rate(loss_rates, base, length))
+                max_ratio = max(max_ratio, loss_rate)
+            # The reads of an allele with a larger deletion also support a 1-base deletion, but they do not indicate that
+            # the reads with only the latter are of another allele
+            for evaluated, evidence in ((supporting & is_of_allele, supporting), (supporting & ~is_of_allele,) * 2):
+                count = int(num_reads[evidence].sum())
+                if count / num_others >= max_ratio and not (
+                    is_in_homopolymer and is_explained_by_errors(count, count + num_others, loss_rate)
+                ):
+                    retained |= {sequences[i] for i in np.flatnonzero(evaluated & is_replaced)}
+    return {sequence: other for sequence, other in replacements.items() if sequence not in retained}
 
 
-def is_misread(sequence: str, other: str, counts: Counter, loss_rates: dict[tuple[str, int], list[float]]) -> bool:
-    """Return True when the sequence is so infrequent that it can be derived from the other by errors."""
+def calc_distances(sequence: str, sequences: list[str], max_distance: int) -> np.ndarray:
+    """Return the distances to the sequences. Those longer than `max_distance` are `max_distance + 1`."""
+    if not sequences:
+        return np.zeros(0, dtype=np.int32)
+    return cdist([sequence], sequences, scorer=Levenshtein.distance, score_cutoff=max_distance, dtype=np.int32)[0]
+
+
+def extract_other_alleles(other: str, sequences: list[str], distances: np.ndarray, counts: Counter) -> list[str]:
+    """Return the sequences too frequent to be derived from `other` by two or more errors (e.g. a 3-base deletion)."""
+    min_count = max(MIN_NUM_READS_OF_ALLELE, counts[other] * MIN_RATIO_OF_ALLELE)
+    return [
+        sequence for sequence, distance in zip(sequences, distances) if distance > 1 and counts[sequence] >= min_count
+    ]
+
+
+def is_derived_by_single_error(
+    sequence: str, other: str, counts: Counter, loss_rates: dict[tuple[str, int], list[float]]
+) -> bool:
+    """
+    Return True when the number of the reads can be explained by the rate of the error.
+
+    The sequences with the same number of reads are not derived from each other, so that the result does not depend on
+    the order of the reads.
+    """
+    if counts[sequence] >= counts[other]:
+        return False
+    if Levenshtein.distance(sequence, other, score_cutoff=1) > 1:
+        return False
+    error_rate = MAX_RATIO_OF_ERRORS
+    homopolymer = find_misread_homopolymer(sequence, other)
+    if homopolymer is not None:
+        error_rate = max(error_rate, estimate_loss_rate(loss_rates, *homopolymer))
+    return is_explained_by_errors(counts[sequence], counts[sequence] + counts[other], error_rate)
+
+
+def calc_max_errors(sequence: str) -> int:
+    """Return the maximum number of errors in a read. Long regions contain more errors."""
+    return max(MAX_DISTANCE, int(len(sequence) * MAX_RATIO_OF_OTHER_ERRORS))
+
+
+def count_nearest_reads(
+    distances: np.ndarray,
+    distances_other: np.ndarray,
+    distances_alleles: list[np.ndarray],
+    num_reads: np.ndarray,
+    other: str,
+) -> tuple[int, int]:
+    """
+    Count the reads closest to the sequence and those closest to the other, regardless of their other errors.
+
+    The reads closer to the other alleles are not counted.
+    """
+    nearest = np.minimum(distances, distances_other)
+    is_evaluated = nearest <= calc_max_errors(other)
+    for distances_allele in distances_alleles:
+        is_evaluated &= distances_allele >= nearest
+    num_sequence = int(num_reads[is_evaluated & (distances < distances_other)].sum())
+    num_other = int(num_reads[is_evaluated & (distances_other < distances)].sum())
+    return num_sequence, num_other
+
+
+def is_misread(
+    sequence: str,
+    other: str,
+    counts: Counter,
+    alleles: list[str],
+    get_distances: Callable[[str], np.ndarray],
+    num_reads: np.ndarray,
+    loss_rates: dict[tuple[str, int], list[float]],
+) -> bool:
+    """
+    Return True when the sequence is so infrequent that it can be derived from the other by errors.
+
+    In long regions, only a small part of the reads have no other errors, and their numbers vary by chance. Therefore, the
+    reads that have other errors are also counted.
+    """
     if counts[sequence] < counts[other] * MAX_RATIO_OF_ERRORS:
+        return True
+    num_sequence, num_other = count_nearest_reads(
+        get_distances(sequence), get_distances(other), [get_distances(x) for x in alleles], num_reads, other
+    )
+    if num_sequence < num_other * MAX_RATIO_OF_ERRORS:
         return True
     homopolymer = find_misread_homopolymer(sequence, other)
     if homopolymer is None:
         return False
     loss_rate = max(MAX_RATIO_OF_ERRORS, estimate_loss_rate(loss_rates, *homopolymer))
-    return is_explained_by_errors(counts[sequence], counts[sequence] + counts[other], loss_rate)
+    return is_explained_by_errors(num_sequence, num_sequence + num_other, loss_rate)
+
+
+def has_scattered_errors(sequence: str, other: str, distance: int, frequent_sequences: list[str]) -> bool:
+    """
+    Return True when the read has more errors than `MAX_DISTANCE` but no sign of another allele.
+
+    Three or more consecutive mutated bases are hardly derived from errors. The sequences are aligned from both ends, so
+    that the result does not depend on the strand of the allele. The read can be derived from any of the more
+    frequent sequences (e.g. a minor allele) when they are as similar to the read as `other`.
+    """
+    if any(
+        max(x.src_end - x.src_start, x.dest_end - x.dest_start) > MAX_DISTANCE
+        for step in (1, -1)
+        for x in Levenshtein.opcodes(other[::step], sequence[::step])
+        if x.tag != "equal"
+    ):
+        return False
+    return all(
+        Levenshtein.distance(sequence, frequent, score_cutoff=distance) > distance
+        for frequent in frequent_sequences
+        if frequent != other
+    )
 
 
 def find_replacements(
@@ -163,23 +322,78 @@ def find_replacements(
 ) -> dict[str, str]:
     """Return {infrequent sequence: similar and much more frequent sequence}."""
     ranked = sorted(counts, key=lambda sequence: (-counts[sequence], sequence))
+    num_reads = np.array([counts[sequence] for sequence in ranked])
+    max_distance = max((calc_max_errors(sequence) for sequence in ranked), default=0)
+
+    # The numbers of the cached distances are limited to save memory
+    @lru_cache(maxsize=MAX_NUM_CACHED_SEQUENCES)
+    def get_distances(sequence: str) -> np.ndarray:
+        return calc_distances(sequence, ranked, max_distance)
+
+    @cache
+    def get_other_alleles(other: str) -> list[str]:
+        return extract_other_alleles(other, ranked, get_distances(other), counts)
+
+    def get_alleles_to_exclude(sequence: str, other: str) -> list[str]:
+        """
+        Return the alleles whose reads must not be counted as those of the sequence or the other.
+
+        An allele can be similar to the sequence (e.g. a 2-base deletion and the loss of one of the two bases). Its reads
+        are not counted even so, because they do not indicate that the reads of the sequence are of another allele. This
+        also applies to a sequence that can be derived from an allele other than the evaluated one by an error.
+        When the evaluated sequence itself is too frequent to be derived from the other by errors, the sequences derived
+        from it by an error are counted as its reads.
+        """
+        alleles = [allele for allele in get_other_alleles(other) if allele not in replacements]
+        if sequence in alleles:
+            alleles = [
+                allele
+                for allele in alleles
+                if allele != sequence and not is_derived_by_single_error(allele, sequence, counts, loss_rates)
+            ]
+        return [*alleles, sequence_reference]
+
     replacements = {}
-    for sequence in ranked:
-        if sequence == sequence_reference:
-            continue
-        distances = {}
-        for other in ranked:
-            if counts[sequence] >= counts[other] * MAX_LOSS_RATE:
-                break
-            if other in replacements:
+    # The sequences with the same number of reads are evaluated under the same conditions, so that the results do not depend
+    # on the alphabetical order, which is reversed when the alleles are reverse complemented
+    for _, sequences in groupby(ranked, key=lambda sequence: counts[sequence]):
+        replacements_same_count = {}
+        for sequence in sequences:
+            if sequence == sequence_reference:
                 continue
-            distance = Levenshtein.distance(sequence, other, score_cutoff=MAX_DISTANCE)
-            if distance <= MAX_DISTANCE and is_misread(sequence, other, counts, loss_rates):
-                distances[other] = distance
-        nearest = [other for other, distance in distances.items() if distance == min(distances.values())]
-        if len(nearest) == 1:
-            replacements[sequence] = nearest[0]
-    return retain_supported_mutations(replacements, counts, loss_rates)
+            distances = {}
+            for other in ranked:
+                if counts[sequence] >= counts[other] * MAX_RATIO_OF_LOST_BASES:
+                    break
+                if other in replacements:
+                    continue
+                max_errors = calc_max_errors(other)
+                distance = Levenshtein.distance(sequence, other, score_cutoff=max_errors)
+                if distance <= max_errors and is_misread(
+                    sequence,
+                    other,
+                    counts,
+                    get_alleles_to_exclude(sequence, other),
+                    get_distances,
+                    num_reads,
+                    loss_rates,
+                ):
+                    distances[other] = distance
+            nearest = [other for other, distance in distances.items() if distance == min(distances.values())]
+            if len(nearest) != 1:
+                continue
+            if distances[nearest[0]] > MAX_DISTANCE:
+                min_count = max(counts[sequence] + 1, counts[nearest[0]] * MIN_RATIO_OF_SUPPORTED_MUTATIONS)
+                frequent_sequences = [
+                    other for other in ranked if counts[other] >= min_count and other not in replacements
+                ]
+                if not has_scattered_errors(
+                    sequence, nearest[0], distances[nearest[0]], [*frequent_sequences, sequence_reference]
+                ):
+                    continue
+            replacements_same_count[sequence] = nearest[0]
+        replacements |= replacements_same_count
+    return retain_supported_mutations(replacements, counts, sequence_reference, loss_rates)
 
 
 def correct_alignments(

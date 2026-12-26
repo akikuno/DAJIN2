@@ -36,8 +36,9 @@ def estimate_loss_rate(loss_rates: dict[tuple[str, int], list[float]], base: str
     """
     Return a high but possible rate of the loss of a base in the homopolymer.
 
-    When the control does not have enough homopolymers of the length, shorter ones are also used. The rate can then be
-    underestimated, so that errors are retained as possible alleles instead of true alleles being merged.
+    When the control does not have enough homopolymers of the base and length, those of other bases, then longer ones, and
+    then shorter ones are also used. The rate can be overestimated by the longer ones up to `MAX_LOSS_RATE`. When most of
+    them are shorter, it is underestimated, so that errors are retained as possible alleles.
     """
     rates = loss_rates.get((base, length), [])
     if len(rates) < MIN_NUM_LOCI:

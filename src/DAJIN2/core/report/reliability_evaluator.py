@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import os
 import re
-from collections import defaultdict
-from collections.abc import Iterable
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator
 from itertools import groupby, permutations
 
 from rapidfuzz.distance import Levenshtein
 
+from DAJIN2.core.clustering.homopolymer_error_handler import is_explained_by_errors
 from DAJIN2.utils import midsv_handler
 
 """
@@ -27,6 +28,7 @@ MAX_WINDOW = 20
 MARGIN = 10
 MIN_OVERLAP = 20
 MIN_RATIO_OF_PARENTS = 2
+MIN_RATIO_TO_EXPECTED = 2  # The rate of errors varies between loci
 
 
 def count_unread_bases(midsv_tags: list[str]) -> int:
@@ -147,6 +149,10 @@ def find_original_alleles(
 ###########################################################
 
 
+def is_overlapped(range_: tuple[int, int], other: tuple[int, int]) -> bool:
+    return range_[0] < other[1] and other[0] < range_[1]
+
+
 def convert_midsv_to_sequence(midsv: str) -> str:
     if re.search("[a-z]", midsv):
         return midsv_handler.convert_midsvs_to_sequence(midsv.split(",")).upper()
@@ -241,12 +247,33 @@ def extract_matches(sequence_control: str, sequence: str) -> list[tuple[int, int
     return sorted(matches)
 
 
+def extract_matches_from_both_ends(sequence_control: str, sequence: str) -> list[list[tuple[int, int, int]]]:
+    """
+    Return the matches of the two alignments, in which gaps are placed at the opposite ends of repeats.
+
+    They are used together so that the results do not depend on the strand of the alleles.
+    """
+    matches_reversed = [
+        (len(sequence_control) - start_control - n, len(sequence) - start - n, n)
+        for start_control, start, n in extract_matches(sequence_control[::-1], sequence[::-1])
+    ]
+    return [extract_matches(sequence_control, sequence), sorted(matches_reversed)]
+
+
 def convert_range(blocks: list[tuple[int, int, int]], window: tuple[int, int]) -> slice:
-    """Convert the range on the control allele to that on the allele. It is extended to the nearest matches."""
+    """
+    Convert the range on the control allele to that on the allele. It is extended to the nearest matches.
+
+    The bases inserted at the ends of the allele are included when the range reaches the ends of the control allele.
+    """
     first, last = window
+    length_control = max((start_control + n for start_control, _, n in blocks), default=0)
     starts = [start + min(first - start_control, n) for start_control, start, n in blocks if start_control <= first]
     ends = [start + max(last - start_control, 0) for start_control, start, n in blocks if start_control + n >= last]
-    return slice(max(starts, default=0), min(ends, default=None))
+    return slice(
+        max(starts, default=0) if first > 0 else 0,
+        min(ends, default=None) if last < length_control else None,
+    )
 
 
 def extract_corresponding_sequence(
@@ -302,29 +329,87 @@ def apply_mutations(sequence_control: str, window: tuple[int, int], mutations: l
     return sequence + sequence_control[position:last]
 
 
+def extract_control_sequences_with_unshared_mutations(
+    sequence_control: str, window: tuple[int, int], sequence: str, other: str
+) -> set[str]:
+    """Return the sequences of the control allele that have only the mutations that the other allele does not have."""
+    return {
+        apply_mutations(sequence_control, window, extract_unshared_mutations(sequence, other, blocks))
+        for blocks in extract_matches_from_both_ends(sequence_control, other)
+    }
+
+
 def extract_sequences_of_other_allele(
     sequence: str,
     blocks: list[tuple[int, int, int]],
     windows: tuple[tuple[int, int], tuple[int, int]],
     sequence_control: str,
+    specific_sequences: list[tuple[str, str, tuple[int, int], tuple[int, int]]],
 ) -> set[str]:
     """
     Return short sequences that show that a read is derived from the other allele at the locus.
 
-    `windows` are the range of the short sequence and that of the whole mutation. The latter is used when the ends of the
-    former are mutated in the other allele.
-    Both ends of a long insertion are used, because long sequences always contain sequencing errors.
+    `windows` are the range of the short sequence and that of the whole mutation. The mutations of the other allele in the
+    latter (`specific_sequences`) are used when the ends of the former are mutated in the other allele, or when it has a
+    long insertion, because long sequences always contain sequencing errors.
     """
-    candidates = (extract_corresponding_sequence(sequence, blocks, window) for window in windows)
-    corresponding = next((candidate for candidate in candidates if candidate), None)
-    if corresponding is None:
-        return set()
-    length = windows[0][1] - windows[0][0]
-    if len(corresponding) > length + MAX_WINDOW:
-        sequences = {corresponding[:length], corresponding[-length:]}
-    else:
+    window, whole = windows
+    corresponding = extract_corresponding_sequence(sequence, blocks, window)
+    if corresponding and len(corresponding) <= window[1] - window[0] + MAX_WINDOW:
         sequences = {corresponding}
-    return {seq for seq in sequences if seq not in sequence_control}
+    else:
+        sequences = {
+            mutated for mutated, _, (start, end), _ in specific_sequences if whole[0] <= start and end <= whole[1]
+        }
+    return {seq for seq in sequences if seq not in sequence_control[slice(*whole)]}
+
+
+def extract_mutations_inside_shared_insertions(
+    sequence_control: str, sequence: str, other: str
+) -> tuple[list[tuple[str, str, tuple[int, int], tuple[int, int]]], list[tuple[int, int]]]:
+    """
+    Extract short sequences around the mutations that the other allele does not have at the same insertion.
+
+    Each item is (sequence of the allele, that of the other allele, range of the insertion on the control allele, range of
+    the short sequence on the allele). The ranges of the mutations outside the insertion are also returned.
+    """
+    regions = extract_mutated_regions(sequence_control, sequence)
+    regions_other = extract_mutated_regions(other, sequence)
+    mutations, ranges_outside = [], []
+    for start_other, end_other, start, end in regions_other:
+        region = next((r for r in regions if r[3] - r[2] > MAX_WINDOW and r[2] <= start and end <= r[3]), None)
+        if region is None:
+            ranges_outside.append((start, end))
+            continue
+        if max(end_other - start_other, end - start) > MAX_WINDOW:
+            continue
+        margin = MIN_FLANK + MARGIN
+        whole = max(0, region[0] - margin), min(len(sequence_control), region[1] + margin)
+        # A mutation next to a large mutation can be aligned as a part of it. The bases on either side of such a mutation
+        # are the same as those of the control, whereas neither side of a mutation inside an insertion is.
+        # An insertion can also have a copy of the adjacent bases. Therefore, all the bases between the mutation and the
+        # end of the large mutation must exist on the control allele.
+        start_side, end_side = start_other - (start - region[2]), end_other + region[3] - end
+        sides = (
+            (other[max(0, start_side - MARGIN) : end_other], end_other - start_side),
+            (other[start_other : end_side + MARGIN], end_side - start_other),
+        )
+        if any(
+            len(side) >= MARGIN and 0 < length <= region[1] - region[0] and side in sequence_control[slice(*whole)]
+            for side, length in sides
+        ):
+            ranges_outside.append((start, end))
+            continue
+        for flank in range(MIN_FLANK, MAX_FLANK + 1):
+            mutated = sequence[max(0, start - flank) : end + flank]
+            original = other[max(0, start_other - flank) : end_other + flank]
+            if mutated not in other and original not in sequence:
+                if mutated not in sequence_control and "N" not in mutated:
+                    mutations.append(
+                        (mutated, original, whole, (max(0, start - flank), min(len(sequence), end + flank)))
+                    )
+                break
+    return mutations, ranges_outside
 
 
 def count_reads_with_sequences(
@@ -371,7 +456,7 @@ def calc_percents_of_reads_with_mutation(
     read_numbers: dict[int, int],
     reads_sample: Iterable[tuple[str, str]],
     midsvs_control: Iterable[str],
-) -> dict[int, tuple[float, float]]:
+) -> dict[int, tuple[float, float | None]]:
     """
     Calculate the percentages of the reads of the sample and the control that have the mutation of each allele.
 
@@ -381,39 +466,82 @@ def calc_percents_of_reads_with_mutation(
     The percentages are compared directly rather than by P values, because differences in the error rate between
     the sample and the control are statistically significant when there are many reads.
     When a mutation is next to one shared with a more abundant allele, no control reads have both of them. The control reads
-    that have only the former are therefore counted as those with the mutation.
+    that have only the former are therefore counted as those with the mutation. When two or more alleles as abundant as the allele are
+    the most similar, the mutations that any of them does not have are used.
+    When all the mutations are shared but the bases inside a large insertion are different, the latter are used. The control
+    does not have the insertion, so that the percentage of the control is None.
     `reads_sample` are (MIDSV, allele to which the read is aligned), and the control reads are aligned to the control.
     """
     sequence_control = fasta_alleles["control"]
     blocks = {label: extract_matches(sequence_control, sequence) for label, sequence in sequences.items()}
+    specific_sequences = {
+        label: extract_specific_sequences(sequence_control, sequence) for label, sequence in sequences.items()
+    }
     loci = {}
     loci_by_label = {}
+    loci_inside_insertions = set()
     alternatives = defaultdict(set)
     for label, sequence in sequences.items():
         loci_all, loci_unshared = [], []
-        abundant = [other for other in sequences if read_numbers[other] > read_numbers[label]]
-        unshared_mutations = []
-        if abundant:
-            nearest = min(abundant, key=lambda x: (Levenshtein.distance(sequence, sequences[x]), -read_numbers[x], x))
-            unshared_mutations = extract_unshared_mutations(sequence, sequences[nearest], blocks[nearest])
-        for mutated, original, window, whole in extract_specific_sequences(sequence_control, sequence):
+        others = [other for other in sequences if other != label]
+        abundant = [other for other in others if read_numbers[other] >= read_numbers[label]]
+        distances = {other: Levenshtein.distance(sequence, sequences[other]) for other in abundant}
+        nearest = [other for other in abundant if distances[other] == min(distances.values())]
+        for mutated, original, window, whole in specific_sequences[label]:
             locus = (mutated, original, whole)
-            others = [other for other in sequences if other != label]
             loci_all.append(locus)
             loci.setdefault(locus, set())
-            alternative = apply_mutations(sequence_control, window, unshared_mutations)
-            if alternative not in sequence_control[slice(*whole)] and original not in alternative:
-                alternatives[locus].add(alternative)
+            for other in nearest:
+                alternatives[locus] |= {
+                    seq
+                    for seq in extract_control_sequences_with_unshared_mutations(
+                        sequence_control, window, sequence, sequences[other]
+                    )
+                    if seq not in sequence_control[slice(*whole)] and original not in seq
+                }
             if not any(mutated in sequences[other][convert_range(blocks[other], whole)] for other in abundant):
                 loci_unshared.append(locus)
             # A part of a shared mutation does not indicate that the read is derived from the other allele
             sequence_local = sequence[convert_range(blocks[label], whole)]
             for other in others:
                 sequences_other = extract_sequences_of_other_allele(
-                    sequences[other], blocks[other], (window, whole), sequence_control[slice(*whole)]
+                    sequences[other], blocks[other], (window, whole), sequence_control, specific_sequences[other]
                 )
                 loci[locus] |= {seq for seq in sequences_other if seq not in sequence_local}
-        loci_by_label[label] = loci_unshared or loci_all
+
+        loci_inside, ranges_outside = [], []
+        for other in nearest:
+            mutations_inside, ranges = extract_mutations_inside_shared_insertions(
+                sequence_control, sequence, sequences[other]
+            )
+            ranges_outside.extend(ranges)
+            for mutated, original, whole, window in mutations_inside:
+                locus = (mutated, original, whole)
+                loci_inside.append(locus)
+                loci_overlapped = [x for x in loci_all if is_overlapped(whole, x[2])]
+                loci.setdefault(locus, set()).update(
+                    *(loci[x] for x in loci_overlapped), (original for _, original, _ in loci_overlapped)
+                )
+                # The other alleles that share the insertion can have different bases at the same position
+                for another in others:
+                    corresponding = extract_corresponding_sequence(
+                        sequences[another], extract_matches(sequence, sequences[another]), window
+                    )
+                    if (
+                        corresponding
+                        and corresponding not in sequence
+                        and len(corresponding) <= len(mutated) + MAX_WINDOW
+                    ):
+                        loci[locus].add(corresponding)
+        loci_inside_insertions |= set(loci_inside)
+        # The junctions of a shared insertion can include the mutations inside it, which the control cannot have
+        loci_unshared = [
+            x
+            for x in loci_unshared
+            if not any(is_overlapped(x[2], whole) for _, _, whole in loci_inside)
+            or any(x[0] in sequence[max(0, start - len(x[0])) : end + len(x[0])] for start, end in ranges_outside)
+        ]
+        loci_by_label[label] = loci_unshared or loci_inside or loci_all
     if not loci:
         return {}
     blocks_by_allele = {
@@ -433,13 +561,161 @@ def calc_percents_of_reads_with_mutation(
         candidates = [
             (calc_percent(counts_control[locus]), calc_percent(counts_sample[locus]))
             for locus in loci_label
-            if sum(counts_control[locus])
+            if sum(counts_control[locus]) and locus not in loci_inside_insertions
+        ]
+        candidates_inside = [
+            calc_percent(counts_sample[locus]) for locus in loci_label if locus in loci_inside_insertions
         ]
         if candidates:
             # When the percentages of the control are the same, the mutation less frequent in the sample is used
             percent_control, percent_sample = min(candidates, key=lambda x: (-x[0], x[1]))
             percents[label] = (percent_sample, percent_control)
+        elif candidates_inside:
+            percents[label] = (min(candidates_inside), None)
     return percents
+
+
+###########################################################
+# Alleles with the same sequence as the control allele
+###########################################################
+
+
+def count_errors(midsvs: Iterable[str], counts: Counter) -> Iterator[str]:
+    """Count the bases and the errors of a single base in the reads, while passing the reads through."""
+    for midsv in midsvs:
+        for base in "ACGT":
+            counts[base] += midsv.count(f"={base}")
+        counts.update(re.findall(r"\*[ACGT]{2}", midsv))
+        counts.update(re.findall(r"(?<!-[ACGT],)-[ACGT](?!,-)", midsv))
+        counts.update(re.findall(r"(?<!\|)\+[ACGT](?=\|[=*-])", midsv))
+        yield midsv
+
+
+def calc_rate_of_reversions(sequence: str, sequence_control: str, counts: Counter) -> float:
+    """Return how frequently a single error changes the allele into the control allele. It is 0 when it is impossible."""
+    editops = Levenshtein.editops(sequence, sequence_control)
+    if len(editops) != 1:
+        return 0.0
+    tag, position, position_control = editops[0]
+    if tag == "insert":
+        return counts[f"+{sequence_control[position_control]}"] / max(1, sum(counts[base] for base in "ACGT"))
+    base = sequence[position]
+    error = f"-{base}" if tag == "delete" else f"*{base}{sequence_control[position_control]}"
+    return counts[error] / max(1, counts[base])
+
+
+def combine_overlapped_loci(
+    loci: list[tuple[str, str, tuple[int, int]]],
+) -> list[list[tuple[str, str, tuple[int, int]]]]:
+    """Alleles can have different mutations at the same locus. A read has only one of them."""
+    regions = []
+    end_region = 0
+    for locus in sorted(loci, key=lambda x: (x[2], x)):
+        start, end = locus[2]
+        if regions and start < end_region:
+            regions[-1].append(locus)
+        else:
+            regions.append([locus])
+            end_region = 0
+        end_region = max(end_region, end)
+    return regions
+
+
+def count_reads_with_original_sequences(
+    reads: Iterable[tuple[str, str, int]],
+    loci: list[tuple[str, str, tuple[int, int]]],
+    blocks_by_allele: dict[str, list[tuple[int, int, int]]],
+) -> tuple[int, Counter]:
+    """
+    Count the reads with the original sequences at all the loci, and the other reads with the sequences of any alleles.
+
+    The latter are counted for each allele to which the reads belong. `reads` are (MIDSV, allele to which the read is
+    aligned, label of the reported allele). `loci` are (mutated sequence, original sequence, range on the control allele).
+    """
+    num_original = 0
+    counts_mutated = Counter()
+    regions = combine_overlapped_loci(loci)
+    windows = {window for _, _, window in loci}
+    ranges = {
+        allele: {window: convert_range(blocks, window) for window in windows}
+        for allele, blocks in blocks_by_allele.items()
+    }
+    for midsv, allele, label in reads:
+        midsv_tags = midsv.split(",")
+        sequences = {
+            window: convert_midsv_to_sequence(",".join(midsv_tags[range_allele]))
+            for window, range_allele in ranges[allele].items()
+        }
+        has_original = [all(original in sequences[window] for _, original, window in region) for region in regions]
+        if all(has_original):
+            num_original += 1
+        elif all(
+            x or any(mutated in sequences[window] for mutated, _, window in region)
+            for x, region in zip(has_original, regions)
+        ):
+            counts_mutated[label] += 1
+    return num_original, counts_mutated
+
+
+def evaluate_alleles_identical_to_control(
+    sequences: dict[int, str],
+    fasta_alleles: dict[str, str],
+    read_numbers: dict[int, int],
+    reads_sample: list[tuple[str, str, int]],
+    counts_errors: Counter,
+) -> tuple[dict[int, float], dict[int, list[int]]]:
+    """
+    Evaluate alleles that have the same sequence as the control allele and are less abundant than a mutant allele.
+
+    Return (the percentages of the sample reads that have the original sequences at the mutations of the more abundant
+    alleles, the abundant allele from which the reads can be derived). Errors in the reads of an abundant allele can
+    restore the original sequence, when the allele differs from the control only by one base. The abundant alleles are
+    also returned when no reads have the original sequence, because the allele can be a mixture of errors.
+    `counts_errors` are the numbers of errors in the control reads.
+    `reads_sample` are (MIDSV, allele to which the read is aligned, label of the reported allele).
+    """
+    sequence_control = fasta_alleles["control"]
+    percents, original_alleles = {}, {}
+    for label, sequence in sequences.items():
+        if sequence != sequence_control:
+            continue
+        abundant = [other for other in sequences if read_numbers[other] > read_numbers[label]]
+        loci = [
+            (mutated, original, whole)
+            for other in abundant
+            for mutated, original, _, whole in extract_specific_sequences(sequence_control, sequences[other])
+        ]
+        if not loci:
+            continue
+        blocks_by_allele = {
+            allele: extract_matches(sequence_control, sequence_allele.upper())
+            for allele, sequence_allele in fasta_alleles.items()
+        }
+        num_original, counts_mutated = count_reads_with_original_sequences(reads_sample, loci, blocks_by_allele)
+        num_evaluated = num_original + sum(counts_mutated.values())
+        if not num_evaluated:
+            continue
+        percents[label] = round(num_original / num_evaluated * 100, 1)
+
+        # The errors expected in the reads of all the alleles from which the original sequence is restored are summed up
+        candidates = [other for other in abundant if read_numbers[label] <= read_numbers[other] * MAX_RATIO]
+        if num_original:
+            rates = {
+                other: calc_rate_of_reversions(sequences[other], sequence_control, counts_errors)
+                * MIN_RATIO_TO_EXPECTED
+                for other in candidates
+            }
+            # Reads that cannot be evaluated because of other errors are not counted
+            candidates = [other for other in candidates if rates[other] and counts_mutated[other]]
+            if not candidates:
+                continue
+            num_parents = sum(counts_mutated[other] for other in candidates)
+            rate = sum(rates[other] * counts_mutated[other] for other in candidates) / num_parents
+            if not is_explained_by_errors(num_original, num_original + num_parents, rate):
+                continue
+        if candidates:
+            original_alleles[label] = candidates
+    return percents, original_alleles
 
 
 ###########################################################
@@ -497,13 +773,20 @@ def evaluate_reliability(
     }
     original_alleles = find_original_alleles(sequences, read_numbers, labels_control)
     parents = find_parents_of_chimeras(sequences, read_numbers)
+    reads_sample = [(read["MIDSV"], read["ALLELE"]) for read in result_sample]
+    counts_errors = Counter()
     percents_mutation = calc_percents_of_reads_with_mutation(
+        sequences, fasta_alleles, read_numbers, reads_sample, count_errors(midsvs_control, counts_errors)
+    )
+    percents_original, original_alleles_control = evaluate_alleles_identical_to_control(
         sequences,
         fasta_alleles,
         read_numbers,
-        ((read["MIDSV"], read["ALLELE"]) for read in result_sample),
-        midsvs_control,
+        [(read["MIDSV"], read["ALLELE"], read["LABEL"]) for read in result_sample],
+        counts_errors,
     )
+    percents_mutation |= {label: (percent, None) for label, percent in percents_original.items()}
+    original_alleles |= original_alleles_control
 
     def join_names(labels_joined: Iterable[int], separator: str) -> str:
         return separator.join(labels[label].capitalize() for label in labels_joined)

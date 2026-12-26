@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("resource")  # Not available on Windows
 
-from tests.simulation.run_benchmark import compare  # noqa: E402
+from tests.simulation.run_benchmark import compare, reverse_alleles  # noqa: E402
 from tests.simulation.simulator import Case, build_cases, write_inputs  # noqa: E402
 
 CASE = Case({"control": ("ACGTACGT", 60), "variant": ("ACGTTCGT", 40)}, {"control": "ACGTACGT"})
@@ -35,3 +35,10 @@ def test_cases_are_reproducible_and_percentages_sum_to_100(tmp_path):
     for name, case in cases.items():
         assert sum(percent for _, percent in case.truth.values()) == 100
         assert sum(write_inputs(tmp_path / name, case, seed=1, num_reads=20, error_rate=0.03).values()) == 20
+
+
+def test_reverse_alleles_changes_only_the_strand_of_the_alleles(tmp_path):
+    case = reverse_alleles(tmp_path, Case({"variant": ("AACG", 100)}, {"control": "AAACG"}))
+    assert case.truth == {"variant": ("CGTT", 100)}
+    assert case.alleles == {"control": "CGTTT"}
+    assert (tmp_path / "alleles.fa").read_text() == ">control\nCGTTT\n"

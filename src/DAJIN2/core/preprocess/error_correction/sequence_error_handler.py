@@ -64,8 +64,10 @@ def detect_sequence_error_reads_in_control(ARGS) -> None:
     nm_tags, qnames = zip(*reads)
 
     X = extract_n_features(nm_tags)
-    kmeans = KMeans(n_clusters=2, random_state=1)
-    labels = kmeans.fit_predict(X)
+    # The initial centers depend on the order of the reads, which are sorted by their names
+    order = np.lexsort(X.T)
+    labels = np.empty(len(X), dtype=int)
+    labels[order] = KMeans(n_clusters=2, random_state=1).fit_predict(X[order])
 
     # Determine which label corresponds to the sequences with fewer matches and treat them as sequence errors.
     match_counts = {0: [], 1: []}

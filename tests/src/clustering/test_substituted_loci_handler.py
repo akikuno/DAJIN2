@@ -1,3 +1,5 @@
+import random
+import tracemalloc
 from collections import Counter
 
 import pytest
@@ -197,3 +199,70 @@ def test_errors_in_homopolymers_next_to_a_substitution_are_realigned(num_errors,
     loss_rates = {("A", 3): [0.06] * 10}
     realigned = realign_around_substitutions(reads, mutation_loci, count_control, sequence, loss_rates)
     assert realigned[-1]["MIDSV"] == ",".join(expected if is_realigned else misaligned)
+
+
+@pytest.mark.parametrize("num_both", [199, 201])
+def test_original_bases_are_compared_with_reads_that_differ_at_one_locus(num_both):
+    """A single error in the reads with only the first substitution produces the same sequence as the control."""
+    control, single, both = "=T,=A,=C", "*TG,=A,=C", "*TG,=A,*CA"
+    mutation_loci, error_rates = [{"*"}, set(), {"*"}], dict.fromkeys(("*GT", "*AC"), 0.02)
+
+    def restore(counts: dict[str, int]) -> Counter:
+        reads = [{"MIDSV": midsv} for midsv, count in counts.items() for _ in range(count)]
+        return Counter(read["MIDSV"] for read in restore_reversions(reads, mutation_loci, error_rates, set()))
+
+    # The result does not change suddenly when half of the reads have the second substitution
+    assert restore({single: 390 - num_both, both: num_both, control: 8}) == {single: 398 - num_both, both: num_both}
+    # The errors in 40 reads cannot explain 12 reads
+    assert restore({single: 40, both: 350, control: 12}) == {single: 40, both: 350, control: 12}
+
+
+@pytest.mark.parametrize("other", ["*GA", "=N", "-G"])
+def test_reads_with_other_bases_do_not_produce_the_original_base(other):
+    """Errors of T to G do not occur in the reads with other bases or without the base."""
+    reads = create_reads({"*GT": 205, other: 180, "=G": 12})
+    restored = restore_reversions(reads, MUTATION_LOCI, {"*TG": 0.009}, set())
+    assert restored == reads
+
+
+@pytest.mark.parametrize("step", [1, -1])
+@pytest.mark.parametrize("error_rate, expected", [(0.036, 0), (0.01, 10)])
+def test_errors_in_all_the_similar_reads_are_summed_up(step, error_rate, expected):
+    """Reads of the two groups are equally abundant, but the errors occur only in one of them."""
+    counts = {"*CA,=A,*GT": 190, "*CA,=A,=G": 100, "=C,=A,*GT": 100, "=C,=A,=G": 10}
+    reads = [{"MIDSV": ",".join(midsv.split(",")[::step])} for midsv, n in counts.items() for _ in range(n)]
+    restored = Counter(
+        read["MIDSV"] for read in restore_reversions(reads, [{"*"}, set(), {"*"}], {"*TG": error_rate}, set())
+    )
+    assert restored[",".join(["=C", "=A", "=G"][::step])] == expected
+    assert restored[",".join(["=C", "=A", "*GT"][::step])] == 110 - expected
+
+
+def test_equally_probable_reversions_are_not_restored():
+    counts = {"*CA,=A,*CA": 190, "*CA,=A,=C": 100, "=C,=A,*CA": 100, "=C,=A,=C": 5}
+    reads = [{"MIDSV": midsv} for midsv, n in counts.items() for _ in range(n)]
+    assert restore_reversions(reads, [{"*"}, set(), {"*"}], {"*AC": 0.02}, set()) == reads
+
+
+def test_equally_probable_origins_are_compared_with_a_tolerance():
+    """66 * 0.0185 and 74 * 0.0165 are equal, but their floating-point numbers are not."""
+    both, first, second, control = "*TG,=A,*CA,=G", "*TG,=A,=C,=G", "=T,=A,*CA,=G", "=T,=A,=C,=G"
+    counts = {both: 180, first: 66, second: 74, control: 10}
+    reads = [{"MIDSV": midsv} for midsv, count in counts.items() for _ in range(count)]
+    error_rates = {"*GT": 0.0185, "*AC": 0.0165}
+    assert restore_reversions(reads, [{"*"}, set(), {"*"}, set()], error_rates, set()) == reads
+
+
+def test_memory_is_not_increased_by_many_substitutions():
+    """Reads with other errors at various loci must not require a table of counts for each combination of the loci."""
+    rng = random.Random(1)
+    num_loci = 40
+    reads = [
+        {"MIDSV": ",".join(rng.choices(["*TG", "=T", "-T"], weights=[95, 2, 3], k=num_loci))} for _ in range(1000)
+    ]
+    tracemalloc.start()
+    restored = restore_reversions(reads, [{"*"}] * num_loci, {"*GT": 0.02}, set())
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert restored != reads
+    assert peak < 10 * 1024**2

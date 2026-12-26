@@ -45,6 +45,12 @@ This code differs from `preprocess.cache_mutation_loci` in that it dynamically e
 """
 
 
+def calc_threshold(values: np.ndarray) -> float:
+    """Return the value that divides the values into two groups. It does not depend on the order of the values."""
+    kmeans = MiniBatchKMeans(n_clusters=2, random_state=0).fit(np.sort(values).reshape(-1, 1))
+    return float(kmeans.cluster_centers_.mean())
+
+
 def get_thresholds(path_indels_normalized_sample, path_indels_normalized_control) -> dict[str, float]:
     """
     For the consensus threshold, the minimum threshold for "sample - control" was set to be at least 10%.
@@ -57,9 +63,7 @@ def get_thresholds(path_indels_normalized_sample, path_indels_normalized_control
         values_sample = indels_normalized_sample[mut]
         values_control = indels_normalized_minimize_control[mut]
         values_subtract = values_sample - values_control
-        kmeans = MiniBatchKMeans(n_clusters=2, random_state=0).fit(values_subtract.reshape(-1, 1))
-        threshold = kmeans.cluster_centers_.mean()
-        thresholds[mut] = max(threshold, 10)
+        thresholds[mut] = max(calc_threshold(values_subtract), 10)
     return thresholds
 
 
@@ -84,7 +88,7 @@ def extract_loci_with_third_base(
             for count, i in zip(counts, loci):
                 if midsv_tags[i].startswith("*"):
                     count[midsv_tags[i]] += 1
-        return [count.most_common(1)[0][0] for count in counts]
+        return [max(count, key=lambda tag: (count[tag], tag)) for count in counts]
 
     substitutions = zip(call_major_substitutions(path_midsv_sample), call_major_substitutions(path_midsv_control))
     return {i for i, (sample, control) in zip(loci, substitutions) if sample != control}
@@ -122,9 +126,7 @@ def extract_path_n_filtered_control(
         [sum(1 if midsv_handler.is_n_tag(cs) else 0 for cs in c["MIDSV"].split(",")) for c in midsv_control]
     )
 
-    kmeans = MiniBatchKMeans(n_clusters=2, random_state=0).fit(n_counts.reshape(-1, 1))
-    threshold = kmeans.cluster_centers_.mean()
-    labels = np.where(n_counts <= threshold, True, False)
+    labels = n_counts <= calc_threshold(n_counts)
     midsv_filtered_control = (m for m, label in zip(fileio.read_jsonl(path_control), labels) if label)
     fileio.write_jsonl(midsv_filtered_control, path_output)
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from collections import Counter
 
 import pytest
 
@@ -298,3 +299,259 @@ def test_errors_in_a_shared_insertion_do_not_lower_the_percentage():
     sample = [insertion] * 60 + [error] * 30 + [minor] * 10
     percents = _calc_percents({1: insertion, 2: minor}, CONTROL, {1: 90, 2: 10}, sample, [CONTROL] * 9)
     assert percents[1] == (100.0, 0.0)
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_bases_inserted_at_the_ends_are_included(step):
+    control = ("AGATACTT" + CONTROL)[::step]
+    allele = ("CAGCTACTT" + CONTROL)[::step]
+    fasta_alleles = {"control": control, "designed": allele}
+    reads = [(_to_midsv(control, control), "control")] * 80 + [(_to_midsv(allele, allele), "designed")] * 20
+    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
+        {1: control, 2: allele}, fasta_alleles, {1: 80, 2: 20}, reads, [_to_midsv(control, control)] * 20
+    )
+    assert percents == {2: (20.0, 0.0)}
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_substitutions_next_to_a_shared_large_deletion(step):
+    base = "A" if CONTROL[189] != "A" else "C"
+    control = CONTROL[::step]
+    major = (CONTROL[:190] + CONTROL[270:])[::step]
+    minor = (CONTROL[:189] + base + CONTROL[270:])[::step]
+    substituted = (CONTROL[:189] + base + CONTROL[190:])[::step]
+    fasta_alleles = {"control": control, "major": major, "minor": minor}
+    reads = [(_to_midsv(major, major), "major")] * 80 + [(_to_midsv(minor, minor), "minor")] * 20
+    reads_control = [_to_midsv(control, control)] * 92 + [_to_midsv(substituted, control)] * 8
+    percents = reliability_evaluator.calc_percents_of_reads_with_mutation(
+        {1: major, 2: minor}, fasta_alleles, {1: 80, 2: 20}, reads, reads_control
+    )
+    assert percents == {1: (80.0, 0.0), 2: (20.0, 8.0)}
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_substitutions_next_to_a_shared_deletion_in_a_homopolymer(step):
+    control, major, minor, substituted = (
+        (CONTROL[:200] + bases + CONTROL[200:])[::step] for bases in ("CTAAAGCG", "CTAAGCG", "CTACGCG", "CTAACGCG")
+    )
+    percents = _calc_percents(
+        {1: major, 2: minor},
+        control,
+        {1: 80, 2: 20},
+        [major] * 80 + [minor] * 20,
+        [control] * 92 + [substituted] * 8,
+    )
+    assert percents[2] == (20.0, 8.0)
+
+
+@pytest.mark.parametrize("labels", [(1, 2), (2, 1)])
+def test_all_of_the_most_similar_alleles_are_used(labels):
+    control = CONTROL[:190] + "TGCCAG" + CONTROL[190:]
+    first, second, both = (CONTROL[:190] + bases + CONTROL[190:] for bases in ("GGCCAG", "TGCAAG", "GGCAAG"))
+    percents = _calc_percents(
+        {labels[0]: first, labels[1]: second, 3: both},
+        control,
+        {1: 90, 2: 90, 3: 20},
+        [first] * 90 + [second] * 90 + [both] * 20,
+        [control] * 92 + [second] * 8,
+    )
+    assert percents[3] == (10.0, 8.0)
+
+
+@pytest.mark.parametrize("position", [5, 60, 110])
+@pytest.mark.parametrize("num_control", [0, 100])
+def test_mutations_inside_a_shared_large_insertion(position, num_control):
+    """The control does not have the insertion, so that the percentage of the control is unknown."""
+    base = "A" if INSERTED[position] != "A" else "C"
+    mutated = INSERTED[:position] + base + INSERTED[position + 1 :]
+    major, minor = (CONTROL[:200] + bases + CONTROL[200:] for bases in (INSERTED, mutated))
+    sequences, read_numbers = {1: major, 2: minor}, {1: 80, 2: 20}
+    if num_control:
+        sequences[3], read_numbers[3] = CONTROL, num_control
+    sample = [major] * 80 + [minor] * 20 + [CONTROL] * num_control
+    percents = _calc_percents(sequences, CONTROL, read_numbers, sample, [CONTROL] * 9)
+    assert percents[2] == (20 / (100 + num_control) * 100, None)
+
+
+def _evaluate_with_control_allele(mutant: str, num_control: int, sample: list[str], error: str, num_errors: int):
+    """The major allele has 960 reads, and `num_errors` reads of the control have the error at each of the sites."""
+    sequences = {"allele01|control|indels|96%": mutant, "allele02|control|intact|4%": CONTROL}
+    result_sample = [
+        {"LABEL": label, "ALLELE": "control", "READNUM": n, "MIDSV": _to_midsv(read)}
+        for label, n, reads in ((1, 960, sample[num_control:]), (2, num_control, sample[:num_control]))
+        for read in reads
+    ]
+    reads_control = [_to_midsv(CONTROL)] * (200 - num_errors) + [_to_midsv(error)] * num_errors
+    result = reliability_evaluator.evaluate_reliability(result_sample, sequences, {"control": CONTROL}, reads_control)
+    return [
+        result["Allele02"][key]
+        for key in (
+            "Percent of sample reads with the same mutation",
+            "Percent of control reads with the same mutation",
+            "Possible sequencing errors of",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "num_control, num_errors, expected",
+    [
+        (40, 1, [4.0, None, ""]),  # The reads are too many to be explained by errors
+        (40, 200, [4.0, None, "Allele01"]),
+        (10, 0, [1.0, None, ""]),
+    ],
+)
+def test_errors_that_restore_the_original_sequence(num_control, num_errors, expected):
+    position = CONTROL.index("G", 200)
+    mutant = CONTROL[:position] + "T" + CONTROL[position + 1 :]
+    # Two of about 100 T are misread as G in the control
+    first, second = CONTROL.index("T", 100), CONTROL.index("T", 300)
+    error = CONTROL[:first] + "G" + CONTROL[first + 1 : second] + "G" + CONTROL[second + 1 :]
+    sample = [CONTROL] * num_control + [mutant] * 960
+    assert _evaluate_with_control_allele(mutant, num_control, sample, error, num_errors) == expected
+
+
+def test_original_sequence_that_no_reads_have():
+    """The consensus of reads with different errors can be the same as the control allele."""
+    mutant = CONTROL[:200] + "GAC" + CONTROL[200:]
+    errors = [CONTROL[:200] + "GA" + CONTROL[200:]] * 20
+    assert _evaluate_with_control_allele(mutant, 20, errors + [mutant] * 960, CONTROL, 0) == [0.0, None, "Allele01"]
+
+
+@pytest.mark.parametrize(
+    "sequence, sequence_control, expected",
+    [
+        ("AATCA", "AAGCA", 0.02),  # *TG
+        ("AACA", "AAGCA", 0.001),  # +G
+        ("AAGCA", "AACA", 0.03),  # -G
+        ("AATTA", "AAGCA", 0.0),
+        ("AACA", "AACA", 0.0),
+    ],
+)
+def test_calc_rate_of_reversions(sequence, sequence_control, expected):
+    counts = dict.fromkeys("ACGT", 1000) | {"*TG": 20, "+G": 4, "-G": 30}
+    rate = reliability_evaluator.calc_rate_of_reversions(sequence, sequence_control, Counter(counts))
+    assert rate == pytest.approx(expected)
+
+
+def test_count_errors():
+    counts = Counter()
+    midsvs = ["=A,*TG,-C,=T,+G|=A,+A|+C|=T,-A,-A,=G"]
+    assert list(reliability_evaluator.count_errors(midsvs, counts)) == midsvs
+    # Insertions and deletions of two or more bases are not included
+    assert counts == {"A": 2, "C": 0, "G": 1, "T": 2, "*TG": 1, "-C": 1, "+G": 1}
+
+
+@pytest.mark.parametrize("labels", [(1, 2, 3), (2, 3, 1), (3, 1, 2)])
+def test_different_mutations_inside_a_shared_large_insertion(labels):
+    alleles = [CONTROL[:200] + INSERTED[:60] + base + INSERTED[61:] + CONTROL[200:] for base in "ACG"]
+    read_numbers = dict(zip(labels, (120, 60, 20)))
+    sample = [allele for allele, n in zip(alleles, (120, 60, 20)) for _ in range(n)]
+    percents = _calc_percents(dict(zip(labels, alleles)), CONTROL, read_numbers, sample, [CONTROL] * 9)
+    assert percents[labels[1]] == (30.0, None)
+    assert percents[labels[2]] == (10.0, None)
+
+
+def test_equally_abundant_alleles_that_share_a_large_insertion():
+    first, second = (CONTROL[:200] + INSERTED[:60] + base + INSERTED[61:] + CONTROL[200:] for base in "AC")
+    percents = _calc_percents(
+        {1: first, 2: second}, CONTROL, {1: 50, 2: 50}, [first] * 50 + [second] * 50, [CONTROL] * 9
+    )
+    assert percents == {1: (50.0, None), 2: (50.0, None)}
+
+
+def _evaluate_control_allele(mutants: dict[str, int], num_control: int, rate: float) -> tuple[float, list[int]]:
+    """Return the percentage of the control allele and the alleles from which it can be derived."""
+    sequences = dict(enumerate([*mutants, CONTROL], start=1))
+    read_numbers = dict(enumerate([*mutants.values(), num_control], start=1))
+    reads = [(_to_midsv(sequences[label]), "control", label) for label, n in read_numbers.items() for _ in range(n)]
+    counts = Counter(
+        dict.fromkeys("ACGT", 10000) | {f"*{x}{y}": rate * 10000 for x in "ACGT" for y in "ACGT" if x != y}
+    )
+    percents, original_alleles = reliability_evaluator.evaluate_alleles_identical_to_control(
+        sequences, {"control": CONTROL}, read_numbers, reads, counts
+    )
+    label = len(sequences)
+    return percents[label], original_alleles.get(label, [])
+
+
+@pytest.mark.parametrize("distance", [0, 3, 80])
+def test_alleles_with_different_mutations_at_the_same_locus_are_counted(distance):
+    bases = [base for base in "ACGT" if base not in CONTROL[200] + CONTROL[200 + distance]]
+    first = CONTROL[:200] + bases[0] + CONTROL[201:]
+    second = CONTROL[: 200 + distance] + bases[1] + CONTROL[201 + distance :]
+    assert _evaluate_control_allele({first: 90, second: 90}, 20, 0)[0] == 10.0
+
+
+@pytest.mark.parametrize("num_unrelated", [0, 500])
+def test_alleles_that_cannot_produce_the_control_allele_are_not_counted(num_unrelated):
+    base = "A" if CONTROL[200] != "A" else "C"
+    mutants = {CONTROL[:200] + base + CONTROL[201:]: 100}
+    if num_unrelated:
+        mutants[CONTROL[:100] + "GACGAC" + CONTROL[100:]] = num_unrelated
+    assert _evaluate_control_allele(mutants, 10, 0.005)[1] == []
+    assert _evaluate_control_allele(mutants, 10, 0.05)[1] == [1]
+
+
+@pytest.mark.parametrize("step", [1, -1])
+@pytest.mark.parametrize("large_mutation", ["", INSERTED, "reversed"])
+@pytest.mark.parametrize("distance", [2, 10, 20, 27])
+def test_mutations_outside_a_shared_large_mutation_are_found_in_the_control(large_mutation, distance, step):
+    """The mutations are aligned as a part of the large mutation in some alignments."""
+    end = 200 if large_mutation == INSERTED else 280
+    if large_mutation == "reversed":
+        large_mutation = CONTROL[200:280][::-1].translate(str.maketrans("ACGT", "TGCA"))
+    position = 200 - distance
+    base = {"A": "C", "C": "A", "G": "T", "T": "G"}[CONTROL[position]]
+    left = CONTROL[:position] + base + CONTROL[position + 1 : 200]
+    major, minor = CONTROL[:200] + large_mutation + CONTROL[end:], left + large_mutation + CONTROL[end:]
+    reads_control = [CONTROL] * 92 + [left + CONTROL[200:]] * 8
+    control, major, minor, *reads_control = (s[::step] for s in (CONTROL, major, minor, *reads_control))
+    percents = _calc_percents(
+        {1: major, 2: minor}, control, {1: 80, 2: 20}, [major] * 80 + [minor] * 20, reads_control
+    )
+    assert percents[2] == (20.0, 8.0)
+
+
+@pytest.mark.parametrize("num_unread", [0, 350])
+def test_unread_bases_of_unrelated_alleles_do_not_affect_the_origins(num_unread):
+    base = {"A": "C", "C": "A", "G": "T", "T": "G"}
+    parent = CONTROL[:80] + base[CONTROL[80]] + CONTROL[81:]
+    unrelated = parent[:300] + base[parent[300]] + parent[301:]
+    sequences = {1: unrelated, 2: parent, 3: CONTROL}
+    unread = ",".join(["=N"] * 100 + _to_midsv(unrelated).split(",")[100:])
+    reads = [(unread, "control", 1)] * num_unread + [(_to_midsv(unrelated), "control", 1)] * (400 - num_unread)
+    reads += [(_to_midsv(parent), "control", 2)] * 100 + [(_to_midsv(CONTROL), "control", 3)] * 8
+    counts = Counter(dict.fromkeys("ACGT", 10000) | {f"*{x}{y}": 250 for x in "ACGT" for y in "ACGT" if x != y})
+    _, original_alleles = reliability_evaluator.evaluate_alleles_identical_to_control(
+        sequences, {"control": CONTROL}, {1: 400, 2: 100, 3: 8}, reads, counts
+    )
+    assert original_alleles == {3: [2]}
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_mutations_inside_a_copy_of_the_control_in_an_insertion_are_not_found_in_the_control(step):
+    """The insertion contains the bases around its own position."""
+    copy = CONTROL[194:205]
+    base = {"A": "C", "C": "A", "G": "T", "T": "G"}[copy[-1]]
+    left, right = INSERTED[:40], INSERTED[-40:]
+    major, minor = (CONTROL[:200] + left + x + right + CONTROL[200:] for x in (copy, copy[:-1] + base))
+    control, major, minor = (s[::step] for s in (CONTROL, major, minor))
+    percents = _calc_percents(
+        {1: major, 2: minor}, control, {1: 80, 2: 20}, [major] * 80 + [minor] * 20, [control] * 100
+    )
+    assert percents[2] == (20.0, None)
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_mutations_inside_a_copy_of_the_control_in_a_replaced_region_are_not_found_in_the_control(step):
+    """60 bases are replaced with a longer sequence that contains some of the bases."""
+    copy = CONTROL[184:195]
+    base = {"A": "C", "C": "A", "G": "T", "T": "G"}[copy[-1]]
+    left, right = INSERTED[:40], INSERTED[-40:]
+    major, minor = (CONTROL[:190] + left + x + right + CONTROL[250:] for x in (copy, copy[:-1] + base))
+    control, major, minor = (s[::step] for s in (CONTROL, major, minor))
+    percents = _calc_percents(
+        {1: major, 2: minor}, control, {1: 80, 2: 20}, [major] * 80 + [minor] * 20, [control] * 100
+    )
+    assert percents[2] == (20.0, None)
