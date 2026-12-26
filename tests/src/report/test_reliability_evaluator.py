@@ -440,3 +440,54 @@ def test_count_errors():
     assert list(reliability_evaluator.count_errors(midsvs, counts)) == midsvs
     # Insertions and deletions of two or more bases are not included
     assert counts == {"A": 2, "C": 0, "G": 1, "T": 2, "*TG": 1, "-C": 1, "+G": 1}
+
+
+@pytest.mark.parametrize("labels", [(1, 2, 3), (2, 3, 1), (3, 1, 2)])
+def test_different_mutations_inside_a_shared_large_insertion(labels):
+    alleles = [CONTROL[:200] + INSERTED[:60] + base + INSERTED[61:] + CONTROL[200:] for base in "ACG"]
+    read_numbers = dict(zip(labels, (120, 60, 20)))
+    sample = [allele for allele, n in zip(alleles, (120, 60, 20)) for _ in range(n)]
+    percents = _calc_percents(dict(zip(labels, alleles)), CONTROL, read_numbers, sample, [CONTROL] * 9)
+    assert percents[labels[1]] == (30.0, None)
+    assert percents[labels[2]] == (10.0, None)
+
+
+def test_equally_abundant_alleles_that_share_a_large_insertion():
+    first, second = (CONTROL[:200] + INSERTED[:60] + base + INSERTED[61:] + CONTROL[200:] for base in "AC")
+    percents = _calc_percents(
+        {1: first, 2: second}, CONTROL, {1: 50, 2: 50}, [first] * 50 + [second] * 50, [CONTROL] * 9
+    )
+    assert percents == {1: (50.0, None), 2: (50.0, None)}
+
+
+def _evaluate_control_allele(mutants: dict[str, int], num_control: int, rate: float) -> tuple[float, list[int]]:
+    """Return the percentage of the control allele and the alleles from which it can be derived."""
+    sequences = dict(enumerate([*mutants, CONTROL], start=1))
+    read_numbers = dict(enumerate([*mutants.values(), num_control], start=1))
+    reads = [(_to_midsv(sequences[label]), "control") for label, n in read_numbers.items() for _ in range(n)]
+    counts = Counter(
+        dict.fromkeys("ACGT", 10000) | {f"*{x}{y}": rate * 10000 for x in "ACGT" for y in "ACGT" if x != y}
+    )
+    percents, original_alleles = reliability_evaluator.evaluate_alleles_identical_to_control(
+        sequences, {"control": CONTROL}, read_numbers, reads, counts
+    )
+    label = len(sequences)
+    return percents[label], original_alleles.get(label, [])
+
+
+@pytest.mark.parametrize("distance", [0, 3, 80])
+def test_alleles_with_different_mutations_at_the_same_locus_are_counted(distance):
+    bases = [base for base in "ACGT" if base not in CONTROL[200] + CONTROL[200 + distance]]
+    first = CONTROL[:200] + bases[0] + CONTROL[201:]
+    second = CONTROL[: 200 + distance] + bases[1] + CONTROL[201 + distance :]
+    assert _evaluate_control_allele({first: 90, second: 90}, 20, 0)[0] == 10.0
+
+
+@pytest.mark.parametrize("num_unrelated", [0, 500])
+def test_alleles_that_cannot_produce_the_control_allele_are_not_counted(num_unrelated):
+    base = "A" if CONTROL[200] != "A" else "C"
+    mutants = {CONTROL[:200] + base + CONTROL[201:]: 100}
+    if num_unrelated:
+        mutants[CONTROL[:100] + "GACGAC" + CONTROL[100:]] = num_unrelated
+    assert _evaluate_control_allele(mutants, 10, 0.005)[1] == []
+    assert _evaluate_control_allele(mutants, 10, 0.05)[1] == [1]

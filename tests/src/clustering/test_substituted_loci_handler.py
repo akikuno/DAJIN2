@@ -213,3 +213,30 @@ def test_original_bases_are_compared_with_reads_that_differ_at_one_locus(num_bot
     assert restore({single: 390 - num_both, both: num_both, control: 8}) == {single: 398 - num_both, both: num_both}
     # The errors in 40 reads cannot explain 12 reads
     assert restore({single: 40, both: 350, control: 12}) == {single: 40, both: 350, control: 12}
+
+
+@pytest.mark.parametrize("other", ["*GA", "=N", "-G"])
+def test_reads_with_other_bases_do_not_produce_the_original_base(other):
+    """Errors of T to G do not occur in the reads with other bases or without the base."""
+    reads = create_reads({"*GT": 205, other: 180, "=G": 12})
+    restored = restore_reversions(reads, MUTATION_LOCI, {"*TG": 0.009}, set())
+    assert restored == reads
+
+
+@pytest.mark.parametrize("step", [1, -1])
+@pytest.mark.parametrize("error_rate, expected", [(0.036, 0), (0.01, 10)])
+def test_errors_in_all_the_similar_reads_are_summed_up(step, error_rate, expected):
+    """Reads of the two groups are equally abundant, but the errors occur only in one of them."""
+    counts = {"*CA,=A,*GT": 190, "*CA,=A,=G": 100, "=C,=A,*GT": 100, "=C,=A,=G": 10}
+    reads = [{"MIDSV": ",".join(midsv.split(",")[::step])} for midsv, n in counts.items() for _ in range(n)]
+    restored = Counter(
+        read["MIDSV"] for read in restore_reversions(reads, [{"*"}, set(), {"*"}], {"*TG": error_rate}, set())
+    )
+    assert restored[",".join(["=C", "=A", "=G"][::step])] == expected
+    assert restored[",".join(["=C", "=A", "*GT"][::step])] == 110 - expected
+
+
+def test_equally_probable_reversions_are_not_restored():
+    counts = {"*CA,=A,*CA": 190, "*CA,=A,=C": 100, "=C,=A,*CA": 100, "=C,=A,=C": 5}
+    reads = [{"MIDSV": midsv} for midsv, n in counts.items() for _ in range(n)]
+    assert restore_reversions(reads, [{"*"}, set(), {"*"}], {"*AC": 0.02}, set()) == reads
