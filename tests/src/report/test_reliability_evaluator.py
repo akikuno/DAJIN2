@@ -527,3 +527,17 @@ def test_unread_bases_of_unrelated_alleles_do_not_affect_the_origins(num_unread)
         sequences, {"control": CONTROL}, {1: 400, 2: 100, 3: 8}, reads, counts
     )
     assert original_alleles == {3: [2]}
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_mutations_inside_a_copy_of_the_control_in_an_insertion_are_not_found_in_the_control(step):
+    """The insertion contains the bases around its own position."""
+    copy = CONTROL[194:205]
+    base = {"A": "C", "C": "A", "G": "T", "T": "G"}[copy[-1]]
+    left, right = INSERTED[:40], INSERTED[-40:]
+    major, minor = (CONTROL[:200] + left + x + right + CONTROL[200:] for x in (copy, copy[:-1] + base))
+    control, major, minor = (s[::step] for s in (CONTROL, major, minor))
+    percents = _calc_percents(
+        {1: major, 2: minor}, control, {1: 80, 2: 20}, [major] * 80 + [minor] * 20, [control] * 100
+    )
+    assert percents[2] == (20.0, None)

@@ -1,6 +1,6 @@
 """Run DAJIN2 on simulated reads, and compare the reported alleles with the truth.
 
-Usage: python tests/simulation/run_benchmark.py OUTPUT_DIR [--cases flox inversion] [--seeds 1 2] [--jobs 4]
+Usage: python tests/simulation/run_benchmark.py OUTPUT_DIR [--cases flox inversion] [--seeds 1 2] [--jobs 4] [--reverse]
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from rapidfuzz.distance import Levenshtein
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from simulator import Case, build_cases, write_inputs  # noqa: E402
 
+from DAJIN2.utils.dna_handler import revcomp  # noqa: E402
 from DAJIN2.utils.fileio import read_fasta  # noqa: E402
 
 MAX_PERCENT_ERROR = 5
@@ -73,10 +74,22 @@ def compare(case: Case, reported: dict[str, tuple[str, float]]) -> dict:
     return {"passed": is_passed, "missing": missing, "false_alleles": false_alleles, "percent_errors": errors}
 
 
-def run_case(directory: Path, name: str, seed: int, num_reads: int, error_rate: float) -> dict:
+def reverse_alleles(directory: Path, case: Case) -> Case:
+    """Use the reverse complement of the FASTA alleles for the same reads. The results should not depend on the strand."""
+    alleles = {allele: revcomp(sequence) for allele, sequence in case.alleles.items()}
+    fasta = "".join(f">{allele}\n{sequence}\n" for allele, sequence in alleles.items())
+    (directory / "alleles.fa").write_text(fasta)
+    return Case({allele: (revcomp(sequence), percent) for allele, (sequence, percent) in case.truth.items()}, alleles)
+
+
+def run_case(
+    directory: Path, name: str, seed: int, num_reads: int, error_rate: float, is_reversed: bool = False
+) -> dict:
     case = build_cases(random.Random(seed))[name]
     directory.mkdir(parents=True)
     write_inputs(directory, case, seed, num_reads, error_rate)
+    if is_reversed:
+        case = reverse_alleles(directory, case)
     return_code, seconds, megabytes = run_dajin2(directory)
     result = {"case": name, "seed": seed, "seconds": round(seconds, 1), "megabytes": round(megabytes)}
     if return_code:
@@ -93,13 +106,20 @@ def main() -> None:
     parser.add_argument("--num-reads", type=int, default=1000)
     parser.add_argument("--error-rate", type=float, default=0.03)
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--reverse", action="store_true", help="Use the reverse complement of the alleles")
     args = parser.parse_args()
 
     args.output.mkdir(parents=True)
     with ThreadPoolExecutor(args.jobs) as executor:
         futures = [
             executor.submit(
-                run_case, args.output.resolve() / f"{name}_{seed}", name, seed, args.num_reads, args.error_rate
+                run_case,
+                args.output.resolve() / f"{name}_{seed}",
+                name,
+                seed,
+                args.num_reads,
+                args.error_rate,
+                args.reverse,
             )
             for name in args.cases
             for seed in args.seeds

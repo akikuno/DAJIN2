@@ -387,8 +387,17 @@ def extract_mutations_inside_shared_insertions(
         whole = max(0, region[0] - margin), min(len(sequence_control), region[1] + margin)
         # A mutation next to a large mutation can be aligned as a part of it. The bases on either side of such a mutation
         # are the same as those of the control, whereas neither side of a mutation inside an insertion is.
-        sides = other[max(0, start_other - MARGIN) : end_other], other[start_other : end_other + MARGIN]
-        if any(len(side) >= MARGIN and side in sequence_control[slice(*whole)] for side in sides):
+        # An insertion can also have a copy of the adjacent bases. Therefore, all the bases between the mutation and the
+        # end of the large mutation must exist on the control allele.
+        length_other = end_other - start_other
+        sides = (
+            (other[max(0, start_other - MARGIN) : end_other], start - region[2] + length_other),
+            (other[start_other : end_other + MARGIN], region[3] - end + length_other),
+        )
+        if any(
+            len(side) >= MARGIN and 0 < length <= region[1] - region[0] and side in sequence_control[slice(*whole)]
+            for side, length in sides
+        ):
             ranges_outside.append((start, end))
             continue
         for flank in range(MIN_FLANK, MAX_FLANK + 1):

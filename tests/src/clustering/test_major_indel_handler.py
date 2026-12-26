@@ -264,3 +264,35 @@ def test_reads_with_three_or_more_scattered_errors_are_corrected():
     # The reads can be derived from a minor allele that is as similar to them
     counts += Counter({_add_errors(LONG_REGION, (4, 10, 18, 26, 33)): 12})
     assert scattered not in find_replacements(counts, "GACA", LOSS_RATES)
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_mutations_scattered_only_in_one_alignment_are_not_corrected(step):
+    """The mutated bases are consecutive or scattered depending on the direction of the alignment."""
+    major = "GGGTAGCGCTCCCGTTGTTTTCCACTCGTGGCTGGCACCGACAGTTTACTG"
+    minor = major.replace("TTCCACT", "ACAGACTA")
+    counts = Counter({major[::step]: 486, minor[::step]: 14})
+    assert find_replacements(counts, "GACA", LOSS_RATES) == {}
+
+
+def test_lost_bases_more_frequent_than_the_errors_of_the_control_are_not_corrected():
+    """35 reads per 465 are 5% or more, and too frequent when no bases are lost in the control."""
+    major = "CTAGTCCGGCAGTCGTTTACGACTGATCAGCTAGCATGCA"
+    lost = major[:15] + major[16:]
+    errors = [_add_errors(lost, (i,)) for i in (2, 4, 7, 9, 11, 22, 25, 28, 31, 35)]
+    counts = Counter({major: 465} | dict.fromkeys(errors, 3) | dict.fromkeys(errors[:5], 4))
+    assert counts.total() == 500
+    loss_rates = {(base, length): [0.0] * 10 for base in "ACGT" for length in (2, 3)}
+    assert find_replacements(counts, "GACA", loss_rates) == {}
+    loss_rates[("T", 3)] = [0.07] * 10
+    assert find_replacements(counts, "GACA", loss_rates) == dict.fromkeys(errors, major)
+
+
+def test_reads_of_an_allele_with_a_larger_deletion_are_not_counted_as_lost_bases():
+    """The reads with a 3-base deletion are closer to the sequence without one of the bases than to the major sequence."""
+    lost, minor = LONG_REGION[:20] + LONG_REGION[21:], LONG_REGION[:20] + LONG_REGION[23:]
+    counts = Counter({LONG_REGION: 150, lost: 6, minor: 14}) + _create_single_errors(LONG_REGION, 3)
+    counts += _create_single_errors(minor, 1)
+    replacements = find_replacements(counts, "GACA", LOSS_RATES)
+    assert replacements[lost] == LONG_REGION
+    assert minor not in replacements
