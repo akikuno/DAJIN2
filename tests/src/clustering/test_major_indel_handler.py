@@ -296,3 +296,25 @@ def test_reads_of_an_allele_with_a_larger_deletion_are_not_counted_as_lost_bases
     replacements = find_replacements(counts, "GACA", LOSS_RATES)
     assert replacements[lost] == LONG_REGION
     assert minor not in replacements
+
+
+def test_order_of_sequences_with_the_same_number_of_reads_does_not_affect_the_results():
+    """The alphabetical order is reversed when the alleles are reverse complemented."""
+    major = "CTAGTCCGGCAGTCGTTACGACTGATCAGCTAGCATGCA"
+    minor = _add_errors(major, (15,))
+    other = _add_errors(minor, (26,))
+    positions = [i for i in range(len(major)) if not 12 <= i <= 28][:15]
+    counts = Counter({major: 400, minor: 12, other: 12} | {_add_errors(major, (i,)): 12 for i in positions})
+    complement = str.maketrans("ACGT", "TGCA")
+    counts_reversed = Counter({s.translate(complement)[::-1]: count for s, count in counts.items()})
+    replacements = find_replacements(counts, "GACA", LOSS_RATES)
+    replacements_reversed = find_replacements(counts_reversed, "TGTC", LOSS_RATES)
+    assert {s.translate(complement)[::-1] for s in replacements} == set(replacements_reversed)
+
+
+@pytest.mark.parametrize("num_minor", [0, 14, 24, 25])
+def test_lost_bases_are_corrected_regardless_of_the_number_of_reads_with_a_larger_deletion(num_minor):
+    major = "CTAGTCCGGCAGATTCAGGTACGACTGATCAG"
+    lost, minor = major[:14] + major[15:], major[:14] + major[17:]
+    counts = Counter({major: 500, lost: 12}) + Counter({minor: num_minor})
+    assert find_replacements(counts, "GACA", LOSS_RATES) == {lost: major}

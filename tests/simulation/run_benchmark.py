@@ -91,7 +91,13 @@ def run_case(
     if is_reversed:
         case = reverse_alleles(directory, case)
     return_code, seconds, megabytes = run_dajin2(directory)
-    result = {"case": name, "seed": seed, "seconds": round(seconds, 1), "megabytes": round(megabytes)}
+    result = {
+        "case": name,
+        "seed": seed,
+        "is_reversed": is_reversed,
+        "seconds": round(seconds, 1),
+        "megabytes": round(megabytes),
+    }
     if return_code:
         return result | {"passed": False, "error": (directory / "stderr.txt").read_text()[-500:]}
     return result | compare(case, read_reported_alleles(directory))

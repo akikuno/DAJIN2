@@ -389,10 +389,10 @@ def extract_mutations_inside_shared_insertions(
         # are the same as those of the control, whereas neither side of a mutation inside an insertion is.
         # An insertion can also have a copy of the adjacent bases. Therefore, all the bases between the mutation and the
         # end of the large mutation must exist on the control allele.
-        length_other = end_other - start_other
+        start_side, end_side = start_other - (start - region[2]), end_other + region[3] - end
         sides = (
-            (other[max(0, start_other - MARGIN) : end_other], start - region[2] + length_other),
-            (other[start_other : end_other + MARGIN], region[3] - end + length_other),
+            (other[max(0, start_side - MARGIN) : end_other], end_other - start_side),
+            (other[start_other : end_side + MARGIN], end_side - start_other),
         )
         if any(
             len(side) >= MARGIN and 0 < length <= region[1] - region[0] and side in sequence_control[slice(*whole)]

@@ -541,3 +541,17 @@ def test_mutations_inside_a_copy_of_the_control_in_an_insertion_are_not_found_in
         {1: major, 2: minor}, control, {1: 80, 2: 20}, [major] * 80 + [minor] * 20, [control] * 100
     )
     assert percents[2] == (20.0, None)
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_mutations_inside_a_copy_of_the_control_in_a_replaced_region_are_not_found_in_the_control(step):
+    """60 bases are replaced with a longer sequence that contains some of the bases."""
+    copy = CONTROL[184:195]
+    base = {"A": "C", "C": "A", "G": "T", "T": "G"}[copy[-1]]
+    left, right = INSERTED[:40], INSERTED[-40:]
+    major, minor = (CONTROL[:190] + left + x + right + CONTROL[250:] for x in (copy, copy[:-1] + base))
+    control, major, minor = (s[::step] for s in (CONTROL, major, minor))
+    percents = _calc_percents(
+        {1: major, 2: minor}, control, {1: 80, 2: 20}, [major] * 80 + [minor] * 20, [control] * 100
+    )
+    assert percents[2] == (20.0, None)
