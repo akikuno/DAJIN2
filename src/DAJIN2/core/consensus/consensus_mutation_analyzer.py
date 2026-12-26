@@ -2,7 +2,7 @@
 Consensus-specific mutation analysis with dynamic thresholding and similarity-based filtering.
 
 This module provides advanced mutation analysis specifically for consensus sequences:
-- Dynamic threshold calculation using MiniBatchKMeans
+- Dynamic threshold calculation using the optimal division into two groups
 - Similarity-based control sequence selection
 - N-base enrichment filtering
 - Cluster-specific mutation loci extraction
@@ -15,7 +15,6 @@ from itertools import groupby
 from pathlib import Path
 
 import numpy as np
-from sklearn.cluster import MiniBatchKMeans
 
 from DAJIN2.core.consensus.similarity_searcher import cache_selected_control_by_similarity
 from DAJIN2.core.preprocess.error_correction.homopolymer_handler import extract_sequence_errors_in_homopolymer_loci
@@ -46,9 +45,19 @@ This code differs from `preprocess.cache_mutation_loci` in that it dynamically e
 
 
 def calc_threshold(values: np.ndarray) -> float:
-    """Return the value that divides the values into two groups. It does not depend on the order of the values."""
-    kmeans = MiniBatchKMeans(n_clusters=2, random_state=0).fit(np.sort(values).reshape(-1, 1))
-    return float(kmeans.cluster_centers_.mean())
+    """
+    Return the midpoint between the means of the two groups with the minimum within-group sum of squares.
+
+    The optimal groups of one-dimensional values are consecutive in the sorted values, so all the divisions are examined.
+    """
+    values = np.sort(values).astype(float)
+    sizes = np.arange(1, len(values))
+    sums = np.cumsum(values)
+    means_lower = sums[:-1] / sizes
+    means_upper = (sums[-1] - sums[:-1]) / (len(values) - sizes)
+    # Minimizing the within-group sum of squares is equal to maximizing the between-group sum of squares
+    best = np.argmax(sizes * (len(values) - sizes) * (means_upper - means_lower) ** 2)
+    return float((means_lower[best] + means_upper[best]) / 2)
 
 
 def get_thresholds(path_indels_normalized_sample, path_indels_normalized_control) -> dict[str, float]:

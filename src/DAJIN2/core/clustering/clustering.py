@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,7 @@ from scipy.sparse import csr_matrix, spmatrix, vstack
 from sklearn.cluster import BisectingKMeans
 from sklearn.metrics import pairwise_distances_argmin, pairwise_distances_chunked
 
+from DAJIN2.core.clustering.hierarchical_clustering import calc_merges, cut_merges
 from DAJIN2.core.clustering.strand_bias_handler import remove_biased_clusters
 from DAJIN2.utils import config, fileio
 
@@ -16,6 +18,7 @@ config.set_warnings_ignore()
 MAX_FAILURES = 3  # The number of cluster numbers examined after the silhouette score decreased
 MIN_IMPROVEMENT_AFTER_FAILURE = 0.01
 MIN_PERCENT_OF_COMMON_READS = 90
+MAX_ROWS_OF_HIERARCHICAL_CLUSTERING = 3000  # The distances between the rows require 72 MB
 
 
 ###############################################################################
@@ -76,6 +79,20 @@ def calc_silhouette_score(X_unique: csr_matrix, row_indices: np.ndarray, labels:
     return total / len(row_indices)
 
 
+def create_divider(X: csr_matrix) -> Callable[[int], np.ndarray]:
+    """Return the function to divide the rows of X into the number of clusters."""
+    rows = sort_rows_by_frequency(X)
+    if len(rows) > MAX_ROWS_OF_HIERARCHICAL_CLUSTERING:
+        return lambda n_clusters: BisectingKMeans(n_clusters=n_clusters, random_state=1).fit_predict(X)
+
+    _, row_indices = group_identical_rows(X)
+    order = row_indices[rows]
+    merges = calc_merges(csr_matrix(X)[rows], np.bincount(row_indices)[order])
+    ranks = np.empty(len(order), dtype=np.int64)
+    ranks[order] = np.arange(len(order))
+    return lambda n_clusters: cut_merges(merges, n_clusters)[ranks[row_indices]]
+
+
 def optimize_labels(X: spmatrix, coverage_sample: int, coverage_control: int) -> list[int]:
     """
     Increase the number of clusters while the silhouette score improves.
@@ -91,9 +108,10 @@ def optimize_labels(X: spmatrix, coverage_sample: int, coverage_control: int) ->
 
     # BisectingKMeans can stop with an error when there are no more different reads to divide
     max_clusters = min(coverage_sample - 1, X_unique.shape[0])
+    divide = create_divider(X)
     for n_clusters in range(2, max_clusters + 1):
         np.random.seed(seed=1)
-        labels_all = BisectingKMeans(n_clusters=n_clusters, random_state=1).fit_predict(X).tolist()
+        labels_all = divide(n_clusters).tolist()
 
         labels_sample = labels_all[:coverage_sample]
         labels_control = labels_all[coverage_sample:]
@@ -215,7 +233,7 @@ def return_labels(
 
     # Subset to 1000 reads of controls in the most common cluster to remove outliers and reduce computation time
     # TODO: This KMeans for X_control may become unnecessary because we removed sequence error reads in the previous step
-    labels_control = BisectingKMeans(n_clusters=2, random_state=1).fit_predict(X_control)
+    labels_control = create_divider(X_control)(min(2, group_identical_rows(X_control)[0].shape[0]))
     label_most_common = get_label_most_common(labels_control)
     index_subset = np.flatnonzero(labels_control == label_most_common)[:1000]
     X_sample = load_scores(path_score_sample)
