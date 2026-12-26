@@ -3,6 +3,7 @@ import pytest
 from scipy.sparse import csr_matrix
 from sklearn.metrics import silhouette_score
 
+from DAJIN2.core.clustering import clustering
 from DAJIN2.core.clustering.clustering import (
     calc_silhouette_score,
     group_identical_rows,
@@ -22,6 +23,31 @@ def test_calc_silhouette_score_is_the_same_as_scikit_learn(seed, num_values):
     assert calc_silhouette_score(X_unique, row_indices, labels) == pytest.approx(
         silhouette_score(X, labels), abs=1e-12
     )
+
+
+def test_silhouette_across_distance_chunks(monkeypatch):
+    block_sizes = []
+    pairwise_distances_chunked = clustering.pairwise_distances_chunked
+
+    def measure_blocks(*args, **kwargs):
+        for block in pairwise_distances_chunked(*args, **kwargs):
+            block_sizes.append(block.nbytes)
+            yield block
+
+    monkeypatch.setattr(clustering, "pairwise_distances_chunked", measure_blocks)
+    # 513 distinct rows require three chunks at 1 MiB, with a short final chunk.
+    # Duplicate rows can belong to different clusters, including a singleton.
+    rng = np.random.default_rng(26)
+    unique = rng.integers(0, 50, size=(513, 8)).astype(float)
+    X = np.vstack([unique, unique[::3]])
+    labels = rng.integers(0, 4, len(X)).tolist()
+    labels[-1] = 9
+    X_unique, row_indices = group_identical_rows(csr_matrix(X))
+    assert X_unique.shape[0] == 513
+    assert calc_silhouette_score(X_unique, row_indices, labels) == pytest.approx(
+        silhouette_score(X, labels), rel=0, abs=1e-12
+    )
+    assert max(block_sizes) <= 1024**2
 
 
 def test_calc_silhouette_score_when_clusters_are_identical():

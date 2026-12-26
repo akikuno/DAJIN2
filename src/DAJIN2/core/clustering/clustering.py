@@ -59,8 +59,9 @@ def calc_silhouette_score(X_unique: csr_matrix, row_indices: np.ndarray, labels:
 
     total = 0.0
     start = 0
-    # The distances are calculated within this memory size (MiB)
-    for distances in pairwise_distances_chunked(X_unique, working_memory=128):
+    # Budget 1 MiB for each distance block. Sparse products and the previous block
+    # can coexist with the next block, so peak memory is higher than this budget.
+    for distances in pairwise_distances_chunked(X_unique, working_memory=1):
         counts_chunk = counts[start : start + len(distances)]
         start += len(distances)
         distances_to_clusters = distances @ counts
