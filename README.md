@@ -493,7 +493,9 @@ In the report, **Allele type** indicates the allele category, and **Percent of r
 
 read_summary.xlsx lists the read counts and proportions for each allele.  
 **Undetermined reads**, which match two or more alleles equally well (e.g., reads that do not reach the locus where the alleles differ), are not included in **Percent of reads**. Their number and their percentage of all the classified reads are shown in **Number of undetermined reads** and **Percent of undetermined reads** for each sample. **Alleles of undetermined reads** shows which alleles they match (e.g., `control / flox: 6`). When there are many undetermined reads, the percentages of these alleles can be underestimated.  
-The stacked bar chart in the report is a visualization of `read_summary.xlsx`.  
+This exclusion applies when assigning reads to reference alleles before clustering. During subsequent clustering with `--no-filter`, a read equally close to multiple insertion or substitution patterns can still be assigned to one group.
+
+The stacked bar chart in the report is a visualization of `read_summary.xlsx`.
 Use it as a reference when preparing figures for publications.
 
 The following columns help to judge whether an allele, especially a minor one, really exists in the sample. File names and charts do not include this information. Please check these columns for alleles of several percent or less, even if they are reported as `intact`.  
@@ -510,7 +512,7 @@ The comparison of mutations with the control is based on the ideas of [ampliCan]
 
 ### Detection limit
 
-Except inside knock-in sequences and near the junctions of large mutations (described below), DAJIN2 divides reads into alleles only by mutations that are significantly more frequent in the sample than in the control. The detection limit therefore depends on the numbers of reads and on the error rate at the position.  
+Standard clustering uses mutations that are significantly more frequent in the sample than in the control, except inside knock-in sequences and near the junctions of large mutations (described below). The detection limit depends on the read counts and the error rate at the position. With `--no-filter`, DAJIN2 can also group recurring sequences directly without requiring every position to pass this test. The detection limits below do not apply to this additional step.
 The table shows the approximate percentage of an allele with a single-base substitution that passes this test with a probability of 95%, when the sample and the control have the same number of reads, the allele is 3,000 bases long, and the number of errors in the control is exactly as expected.  
 
 | Reads (each of sample and control) | No error in the control | 0.5% error in the control |

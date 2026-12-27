@@ -21,7 +21,7 @@
 
 ## 💥 Breaking
 
-- Exclude undetermined reads, which match two or more alleles equally well, from `Percent of reads`. These reads were previously assigned to one of the alleles.
+- Exclude reads classified as undetermined during assignment to reference alleles from `Percent of reads`. These reads were previously assigned to one of the alleles. Later, during clustering with `--no-filter`, ties between sequence patterns can still result in assignment to one group.
   - `read_summary.xlsx` shows `Number of undetermined reads`, `Percent of undetermined reads`, and `Alleles of undetermined reads` for each sample.
   - To estimate a percentage with all the classified reads as the denominator, multiply `Percent of reads` by (100 - `Percent of undetermined reads`) / 100. This is slightly larger than the actual percentage when minor alleles (fewer than 5 reads or 0.5%) are removed, because `Percent of reads` is adjusted to 100% after their removal.
 
@@ -42,7 +42,7 @@
 
 ## 🐛 Bug Fixes
 
-- Reduce false alleles caused by sequencing errors. Candidates of mutations, which are used to divide reads into alleles, are now limited to those whose excess over the control cannot be explained by chance (one-sided Fisher's exact test, 0.05 / allele length for each type of mutation).
+- Reduce false alleles caused by sequencing errors. Standard clustering checks for an excess of mutations over the control (one-sided Fisher's exact test, 0.05 / allele length for each type of mutation). Direct grouping of recurring sequences in `--no-filter` mode uses separate criteria.
   Substitutions are evaluated for each base, so an error such as T>C is no longer reported together with a true T>G at the same position.
   When the reads of the sample have more errors than those of the control overall, the errors of the control are increased by the ratio before the comparison. This adjustment is not applied to the additional evaluation of substitutions for each base.
 
