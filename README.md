@@ -296,10 +296,14 @@ DAJIN2 \
 
 By default, DAJIN2 filters out alleles with read counts below 0.5% to reduce noise and improve accuracy. However, when analyzing rare mutations or somatic mosaicism where minor alleles may be present at very low frequencies, you can use the `--no-filter` option to disable this filtering.
 
+This option also helps distinguish multiple alleles among reads assigned to the control reference when no knock-in sites are present. DAJIN2 checks recurring sequences, short insertions and combinations of substitutions before standard clustering. It checks support on both strands and uses the control to assess sequencing errors. When the evidence is insufficient, standard clustering still applies.
+
+In 24 simulated samples with 20 or 30 alleles, DAJIN2 recovered all 600 expected sequences across samples. Each sample had 20,000 reads, 1,000 control reads and independent substitution errors at 1%. The alleles differed at five substitution sites or by a four-base insertion at one site. They were evenly represented or had 100 reads per minor allele. For alleles with 100 input reads, reported counts ranged from 91 to 175. In separate simulations with only 10 reads per minor allele, DAJIN2 recovered 16 of 57 substitution patterns and 17 of 57 insertion patterns. Detection and abundance estimates depend on the error profile and sequence context.
+
 **When to use `--no-filter`:**
 - Detecting rare somatic mutations (< 0.5% frequency)
 - Analyzing samples with suspected low-level mosaicism
-- Research requiring detection of all possible alleles regardless of frequency
+- Exploring samples that may contain many distinct alleles
 
 **Usage:**
 ```bash
@@ -422,7 +426,7 @@ When executed, your default web browser will open and display the following GUI 
 
 # 📈 Reports
 
-Upon completion of DAJIN2 processing, a directory named `DAJIN_Results/{NAME}` is generated.  
+DAJIN2 creates `DAJIN_Results/{NAME}` in the directory where you started the command. The completion message shows the full path to the report directory.
 Inside the `DAJIN_Results/{NAME}` directory, the following files can be found:  
 
 ```

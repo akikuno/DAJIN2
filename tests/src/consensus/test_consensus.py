@@ -8,6 +8,7 @@ from src.DAJIN2.core.consensus.consensus import (
     convert_to_strandless_mutation,
     prioritize_common_tags,
 )
+from src.DAJIN2.core.consensus.linked_variants import ClusterTags, restore_shared_insertions
 from src.DAJIN2.utils.midsv_handler import call_sequence
 
 ###########################################################
@@ -190,3 +191,20 @@ def test_unknown_base_does_not_count_as_support_for_a_majority():
 
 def test_mixed_unknown_bases_remain_unknown():
     assert call_percentage([["=n"], ["=N"]], [set()], "A") == [{"=N": 100.0}]
+
+
+def test_cluster_tags_can_be_scanned_for_insertions_then_counted():
+    rows = [["=A", "+T|=C", "=G"], ["=A", "=C", "+T|=G"]] * 5
+    tags = ClusterTags([{"MIDSV": ",".join(row)} for row in rows])
+    loci = [set() for _ in range(3)]
+    assert restore_shared_insertions(tags, loci) == {1}
+    assert call_percentage(tags, loci, "ACG") == [
+        {"=A": 100.0},
+        {"=C": 50.0, "+T|=C": 50.0},
+        {"=G": 50.0, "+T|=G": 50.0},
+    ]
+
+
+def test_percentage_stops_at_shortest_read():
+    rows = [["=A", "=C"], ["=A"], ["=N", "=C"]]
+    assert call_percentage(rows, [set(), set()], "AC") == [{"=A": 100.0}]

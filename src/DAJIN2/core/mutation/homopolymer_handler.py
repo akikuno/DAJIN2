@@ -5,7 +5,7 @@ import re
 import numpy as np
 from numpy.linalg import norm
 
-from DAJIN2.core.preprocess.mutation_processing.anomaly_detector import extract_evident_loci
+from DAJIN2.core.mutation.anomaly_detector import extract_evident_loci
 
 MIN_EXCESS_IN_HOMOPOLYMER = 10  # %
 

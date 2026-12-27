@@ -38,6 +38,7 @@ def test_format_fastq_record_writes_four_line_record():
     assert format_fastq_record(read) == "@read1\nACGT\n+\n!!!!\n"
 
 
+@pytest.mark.filterwarnings("error")
 def test_all_reads_pass_when_control_reads_are_the_same(tmp_path):
     ARGS = SimpleNamespace(tempdir=tmp_path, control_name="control", sample_name="sample")
     for name, num_reads in (("control", 60), ("sample", 10)):
@@ -110,3 +111,22 @@ def test_removed_reads_do_not_depend_on_the_names_of_reads(tmp_path):
         path_qnames = Path(ARGS.tempdir, "control", "sequence_error", "qnames_without_error.txt")
         results.append(set(path_qnames.read_text().splitlines()))
     assert all(result == results[0] for result in results)
+
+
+@pytest.mark.filterwarnings("error")
+def test_control_with_identical_features_and_different_n_positions(tmp_path):
+    write_reads(tmp_path, "control", ["=N,=C,=G", "=A,=N,=G", "=A,=C,=N"])
+    args = SimpleNamespace(tempdir=tmp_path, control_name="control")
+    detect_sequence_error_reads(args, is_control=True)
+    out = tmp_path / "control" / "sequence_error"
+    assert (out / "qnames_without_error.txt").read_text().splitlines() == ["read0", "read1", "read2"]
+    assert float((out / "error_fraction.txt").read_text()) == 0
+
+
+def test_control_error_fraction_and_names_preserve_input_order(tmp_path):
+    write_reads(tmp_path, "control", ["=A,=C,=G", "=A,=N,=N", "=A,=C,=G", "=A,=C,=G"])
+    args = SimpleNamespace(tempdir=tmp_path, control_name="control")
+    detect_sequence_error_reads(args, is_control=True)
+    out = tmp_path / "control" / "sequence_error"
+    assert (out / "qnames_without_error.txt").read_text().splitlines() == ["read0", "read2", "read3"]
+    assert float((out / "error_fraction.txt").read_text()) == 0.25

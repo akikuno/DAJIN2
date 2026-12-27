@@ -6,9 +6,12 @@ from itertools import groupby
 from pathlib import Path
 
 from DAJIN2.core.clustering.clustering import return_labels
+from DAJIN2.core.clustering.complete_patterns import complete_patterns
 from DAJIN2.core.clustering.homopolymer_error_handler import calc_loss_rates
 from DAJIN2.core.clustering.label_updator import relabel_with_consective_order
+from DAJIN2.core.clustering.local_insertions import local_insertion_labels, stable_single_insertion
 from DAJIN2.core.clustering.major_indel_handler import correct_errors_around_major_mutations, extract_regions
+from DAJIN2.core.clustering.projected_patterns import projected_labels
 from DAJIN2.core.clustering.score_handler import annotate_score, make_score
 from DAJIN2.core.clustering.strand_bias_handler import count_strand_distribution
 from DAJIN2.core.clustering.substituted_loci_handler import (
@@ -64,7 +67,7 @@ def load_error_rates_of_control(
     return calc_substitution_error_rates(midsvs, count_control, sequence), calc_loss_rates(count_control, sequence)
 
 
-def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[dict[str]]:
+def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME, *, no_filter=False) -> list[int]:
     labels_result = []
     max_label = 1
     control_key = to_allele_key("control")
@@ -96,6 +99,20 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
 
         # Skip clustering when the number of reads is too small or there is no mutation
         reads = list(group)
+        use_patterns = no_filter and allele_key == control_key and not knockin_loci
+        if use_patterns:
+            groups = complete_patterns(reads, path_control)
+            if groups:
+                labels_result.extend(max_label + groups[r["MIDSV"]] for r in reads)
+                max_label += len(set(groups.values()))
+                continue
+            local = local_insertion_labels(reads, path_control, mutation_loci, error_rates)
+            if local is None:
+                local = stable_single_insertion(reads, path_control, mutation_loci, error_rates)
+            if local is not None:
+                labels_result.extend(max_label + label for label in local)
+                max_label += max(local) + 1
+                continue
         read_numbers = len(reads)
         is_no_mutation = all(m == set() for m in mutation_loci)
         if read_numbers < max(5, min_cluster_size) or is_no_mutation:
@@ -142,6 +159,14 @@ def extract_labels(classif_sample, TEMPDIR, SAMPLE_NAME, CONTROL_NAME) -> list[d
             extract_loci_different_from_control(path_count_control),
             extract_homopolymer_loci(sequence),
         )
+
+        if use_patterns and all(m <= {"*"} for m in mutation_loci):
+            projected = projected_labels(reads, mutation_score, sequence, error_rates, control=path_control)
+            if projected:
+                labels_result.extend(max_label + label for label in projected)
+                max_label += max(projected) + 1
+                path_sample.unlink()
+                continue
 
         scores_sample = annotate_score(path_sample, mutation_score, mutation_loci)
         scores_control = annotate_score(path_control, mutation_score, mutation_loci, is_control=True)

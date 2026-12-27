@@ -1,8 +1,21 @@
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from src.DAJIN2 import main
+
+
+def test_report_logs_absolute_result_path(tmp_path, monkeypatch, caplog):
+    workdir = tmp_path / "experiment directory"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    monkeypatch.setattr(main.report_generator, "report", lambda name: None)
+    with caplog.at_level(logging.INFO):
+        main.generate_report("sample1", logging.getLogger(__name__))
+    expected = workdir.resolve() / "DAJIN_Results" / "sample1"
+    assert f"Open {expected} to see the report." in caplog.text
 
 
 ###########################################################

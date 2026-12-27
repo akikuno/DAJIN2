@@ -12,7 +12,7 @@
 
 <!-- ############################################################# # -->
 
-# v0.10.0 (yyyy-mm-dd)
+# v0.10.0 (2026-12-27)
 
 > [!IMPORTANT]
 > **The definition of allele percentages has changed.** Reads that match two or more alleles equally well are no longer included in the percentages (see below). Do not compare percentages directly with those of previous versions.
@@ -28,6 +28,10 @@
 - Batch mode finishes with an error when any sample fails, after the remaining samples are analyzed. The names of all the failed samples are reported.
 
 ## 🌟 New Features
+
+- Improve detection of multiple alleles with `--no-filter`. For reads assigned to the control reference with no knock-in sites, check recurring sequences, short insertions and combinations of substitutions before standard clustering. See [simulation results and limitations](https://github.com/akikuno/DAJIN2#rare-mutation-detection-with---no-filter).
+- Reduce peak memory use by streaming consensus and control data and computing silhouette scores in small blocks. Share mutation processing between preprocessing and consensus calling.
+- Show the absolute path to the results directory after single and batch analyses.
 
 - Add six columns to `read_summary.xlsx` to help judge whether a minor allele really exists. No allele is removed by these indicators.
   - `Percent of full-length reads`: the percentage of the reads that reach within 50 bases of both ends of the allele.

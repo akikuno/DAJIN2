@@ -29,7 +29,8 @@ except importlib.metadata.PackageNotFoundError:
 
 def generate_report(name: str, logger: logging.Logger) -> None:
     report_generator.report(name)
-    logger.info(f"\N{PARTY POPPER} Finished! Open {config.DAJIN_RESULTS_DIR}/{name} to see the report.")
+    result_path = (config.DAJIN_RESULTS_DIR / name).resolve()
+    logger.info(f"\N{PARTY POPPER} Finished! Open {result_path} to see the report.")
 
 
 def remove_previous_results(name: str) -> None:

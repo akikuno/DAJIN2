@@ -255,7 +255,9 @@ def execute_sample(arguments: dict):
 
     logger.info(f"Clustering {arguments['sample']}...")
 
-    labels = clustering.extract_labels(classif_sample, ARGS.tempdir, ARGS.sample_name, ARGS.control_name)
+    labels = clustering.extract_labels(
+        classif_sample, ARGS.tempdir, ARGS.sample_name, ARGS.control_name, no_filter=ARGS.no_filter
+    )
     clust_sample = clustering.add_labels(classif_sample, labels)
     consensus.split_linked_variants(clust_sample)
     clust_sample = clustering.add_readnum(clust_sample)
