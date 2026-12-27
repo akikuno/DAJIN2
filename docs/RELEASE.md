@@ -17,7 +17,7 @@
 > [!IMPORTANT]
 > **The definition of allele percentages has changed.** Reads that match two or more alleles equally well are no longer included in the percentages (see below). Do not compare percentages directly with those of previous versions.
 >
-> **Low-frequency mutations that cannot be distinguished from sequencing errors are no longer reported.** The detection limit depends on the numbers of reads of both the sample and the control. See [Detection limit](https://github.com/akikuno/DAJIN2#detection-limit).
+> **Detection of low-frequency mutations depends on the read counts of both the sample and the control.** The new error checks can suppress true variants. False positives remain possible, especially at low read counts. See [Detection limit](https://github.com/akikuno/DAJIN2#detection-limit).
 
 ## 💥 Breaking
 
@@ -99,6 +99,8 @@
 - Accept one analysis at a time in the GUI. Starting another analysis could mix the files and logs of the running one.
 
 ## 🚀 Performance
+
+- In 24 simulated multi-allele samples, the additional checks with `--no-filter` increased median runtime to 1.57 times that of the same build without these checks (maximum 1.90 times). Median peak memory use was virtually unchanged.
 
 - Reduce the computation time of clustering without changing the results. Distances are calculated only between the reads whose mutations differ.
 

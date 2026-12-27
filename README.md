@@ -300,6 +300,10 @@ This option also helps distinguish multiple alleles among reads assigned to the 
 
 In 24 simulated samples with 20 or 30 alleles, DAJIN2 recovered all 600 expected sequences across samples. Each sample had 20,000 reads, 1,000 control reads and independent substitution errors at 1%. The alleles differed at five substitution sites or by a four-base insertion at one site. They were evenly represented or had 100 reads per minor allele. For alleles with 100 input reads, reported counts ranged from 91 to 175. In separate simulations with only 10 reads per minor allele, DAJIN2 recovered 16 of 57 substitution patterns and 17 of 57 insertion patterns. Detection and abundance estimates depend on the error profile and sequence context.
 
+The 24 simulations shared three reference sequences. They included no insertion, deletion or site-specific sequencing errors. Of the 479,443 reads assigned to alleles, 8,182 (1.7%) went to the wrong allele. The performance of this multi-allele method on real samples remains unverified.
+
+At 10 reads per minor allele, all 16 detected minor substitution patterns came from one of three samples. Two of the three insertion samples each produced one extra group. In 9 of the 17 detected minor insertion groups, most reads came from other alleles. Check the underlying reads before interpreting low read counts.
+
 **When to use `--no-filter`:**
 - Detecting rare somatic mutations (< 0.5% frequency)
 - Analyzing samples with suspected low-level mosaicism
