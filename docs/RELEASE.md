@@ -12,7 +12,121 @@
 
 <!-- ############################################################# # -->
 
-# v0.9.6 (2026-12-26)
+# v0.10.0 (2026-12-27)
+
+> [!IMPORTANT]
+> **The definition of allele percentages has changed.** Reads that match two or more alleles equally well are no longer included in the percentages (see below). Do not compare percentages directly with those of previous versions.
+>
+> **Detection of low-frequency mutations depends on the read counts of both the sample and the control.** The new error checks can suppress true variants. False positives remain possible, especially at low read counts. See [Detection limit](https://github.com/akikuno/DAJIN2#detection-limit).
+
+## 💥 Breaking
+
+- Exclude reads classified as undetermined during assignment to reference alleles from `Percent of reads`. These reads were previously assigned to one of the alleles. Later, during clustering with `--no-filter`, ties between sequence patterns can still result in assignment to one group.
+  - `read_summary.xlsx` shows `Number of undetermined reads`, `Percent of undetermined reads`, and `Alleles of undetermined reads` for each sample.
+  - To estimate a percentage with all the classified reads as the denominator, multiply `Percent of reads` by (100 - `Percent of undetermined reads`) / 100. This is slightly larger than the actual percentage when minor alleles (fewer than 5 reads or 0.5%) are removed, because `Percent of reads` is adjusted to 100% after their removal.
+
+- Batch mode finishes with an error when any sample fails, after the remaining samples are analyzed. The names of all the failed samples are reported.
+
+## 🌟 New Features
+
+- Improve detection of multiple alleles with `--no-filter`. For reads assigned to the control reference with no knock-in sites, check recurring sequences, short insertions and combinations of substitutions before standard clustering. See [simulation results and limitations](https://github.com/akikuno/DAJIN2#rare-mutation-detection-with---no-filter).
+- Reduce peak memory use by streaming consensus and control data and computing silhouette scores in small blocks. Share mutation processing between preprocessing and consensus calling.
+- Show the absolute path to the results directory after single and batch analyses.
+
+- Add six columns to `read_summary.xlsx` to help judge whether a minor allele really exists. No allele is removed by these indicators.
+  - `Percent of full-length reads`: the percentage of the reads that reach within 50 bases of both ends of the allele.
+  - `Percent of reads with other large mutations`: the percentage of the reads with a deletion, insertion, or inversion of 50 bases or more that the allele does not have.
+  - `Percent of sample reads with the same mutation` and `Percent of control reads with the same mutation`: how frequent the mutation of the allele is in the sample and in the control. The denominators are the reads that have the mutation, the original sequence, or the sequence of another reported allele at the locus. Mutations shared with a more or equally abundant allele are not evaluated, if the allele has others. When alleles share a large insertion, the mutations inside it are evaluated only in the sample. The columns are empty when no reads of the control can be evaluated, which is different from 0%. For an allele with the same sequence as the control allele, the column of the sample shows the percentage of the reads that have the original sequence at the mutations of the more abundant alleles.
+  - `Possible sequencing errors of`: a more abundant mutant allele from which the allele differs by only one or two bases. It is shown for an allele with the same sequence as the control allele only when its reads can be explained by errors that restore the original base, or when no reads have the original sequence. The latter can be a mixture of reads with different errors at the mutations, which can be reported as `control intact` of a few percent (e.g. in samples homozygous for the substitutions of a codon). A true control allele can also be shown when all of its few reads have errors near the mutations.
+  - `Possible PCR chimera of`: two alleles, twice or more as abundant as the allele, whose first and second parts compose it (e.g. an allele with only one of the two loxP sites).
+
+## 🐛 Bug Fixes
+
+- Reduce false alleles caused by sequencing errors. Standard clustering checks for an excess of mutations over the control (one-sided Fisher's exact test, 0.05 / allele length for each type of mutation). Direct grouping of recurring sequences in `--no-filter` mode uses separate criteria.
+  Substitutions are evaluated for each base, so an error such as T>C is no longer reported together with a true T>G at the same position.
+  When the reads of the sample have more errors than those of the control overall, the errors of the control are increased by the ratio before the comparison. This adjustment is not applied to the additional evaluation of substitutions for each base.
+
+- Fix substitutions of about 5% that were missed in some samples, and insertions next to a homopolymer that were discarded as sequencing errors even when most reads had them.
+  In simulated samples with a 5% substitution (1,000 reads), the substitution was detected in 20 of 20 samples, compared with 8 of 20 in v0.9.5.
+
+- Fix insertions and deletions of a few bases that were missed when their percentages were low (e.g. a 1-base deletion in 5% of the reads). Those in homopolymers can still be missed.
+
+- Fix the analysis stopping with `Cannot take a larger sample than population` when the reads have only a few kinds of mutations.
+
+- Fix mutations that were missed when only some of the reads of a knock-in allele have them (e.g. a substitution in 40% of the reads of a flox allele). All of these reads were reported as the same allele. **Please re-run analyses if it is important to distinguish knock-in alleles with and without additional mutations.**
+  Inside the knock-in sequence and within 10 bases of the junctions of large mutations, where sequencing errors cannot be estimated from the control, only mutations in 20-80% of the reads of the allele are used to divide the reads.
+
+- Fix false alleles that lack a substitution shared by many reads (e.g. in homozygous samples). Bases misread or lost at the substitution are now regarded as sequencing errors when they are infrequent, even when they are aligned to an adjacent base. They are retained as a possible allele when they are more frequent than expected from the errors of the control. The expected rate of deletions is estimated from the homopolymers of the same base and length in the control allele. When there are not enough of them, other bases and then shorter homopolymers are used, and errors in long homopolymers can be reported as alleles.
+  Reads with the same base as the control at the substitution are included in the allele with the substitution, when most of the reads have the substitution and the percentage of the reads can be explained by twice the average error rate of the control. **Therefore, a rare allele that lacks only one of the substitutions, including the control allele when there is only one substitution, is not reported in such samples.** The limit depends on the error rate of the reads (e.g. several percent when the error rate is high). Reads that have the original bases at two or more of the substitutions are not modified, unless alleles with only a part of the substitutions are frequent enough to produce them by a single error.
+
+- Fix false alleles caused by sequencing errors near an insertion, a deletion, or substitutions within 10 bases of each other (e.g. those of a codon), when many reads share them (e.g. in homozygous or compound heterozygous samples).
+  Reads whose sequence around these mutations is infrequent and differs by one or two bases from a much more frequent one are now assigned to the allele of the latter. When the sequence is long because many mutations are close to each other, scattered differences in up to 10% of the bases are allowed. Reads are not reassigned when they share a mutation too frequent to be an error (5% or more relative to the reads of the more frequent sequence without it, or more than expected from the control for the loss of a base in two or more identical bases). Reads that have the mutation and up to two other errors (up to 10% of the sequence around the mutations when it is longer) are counted together, and so are the reads without the mutation. This process does not correct the original bases at two or more of the substitutions.
+
+- Improve the sequences of automatically detected large insertions, which reduces false alleles.
+  The inserted sequence was taken from a single read when all the reads had different sequencing errors. It is now estimated by the majority of up to 100 reads.
+
+- Fix minor alleles that were merged into a more abundant allele, because the search for the number of clusters stopped too early (e.g. an allele with a 6-base insertion next to an allele with a 5-base deletion).
+  The number of clusters is now determined from the reads that share the same mutations with several other reads, so that a few exceptional reads do not stop the search. Reads with different errors are also used when several of them share a mutation that the other reads do not have.
+
+- Fix additional mutations that were missed when all the reads have another mutation in common (e.g. all the reads have a substitution, and 40% of them have one more).
+
+- Fix the number of reads removed as sequencing errors, and therefore the percentages of alleles, depending on the names of the reads.
+- Fix the sequence of an allele depending on the order of the reads when two bases are supported by the same number of reads.
+  The base more frequent in the reads assigned to the same allele of the FASTA file is now selected (up to 1,000 reads of each cluster are used for the consensus). When this applies to two or more positions, a combination of bases found in the same reads is selected, and combinations whose reads agree with the other bases of the allele are preferred. Positions that these reads do not cover are complemented by the other reads.
+
+- Check nearby variable positions together, including alternatives below 20%. Flag unsupported combinations and uncertain insertions in read_summary.xlsx. An unread base alone cannot establish a new insertion group. Separate repeated local insertion patterns supported on both strands when each accounts for at least 20% of the cluster and meets the minimum count. For two isolated neighboring insertion positions with at least two reads and 20% support each, count the reads carrying one insertion across the pair. At 80% combined support, retain the insertion candidates even when lengths vary. Prefer the most frequent length and warn if no length reaches 80%.
+- Fix the report depending on the order of alleles in the FASTA file when all the reads match two or more alleles equally well. An allele that no read supports could be reported as `intact` at 100%.
+  When no read matches one of the designed alleles better than the others, these alleles are not used, and the reads are assigned to the next best allele, such as the control allele.
+  A base different from both the control and the allele at the designed mutation (e.g. `C` where the control has `T` and the allele has `G`) is now included in the sequence of the allele when most of the reads of the allele have it.
+
+- Do not include the outputs of failed samples in the reports of batch mode, and analyze the remaining samples even when a sample fails on the way of saving its results.
+
+- Do not describe unknown bases (`N`) inside an allele as mutations in VCF files, when the allele is described by its annotation on the control.
+
+- Fix batch mode waiting forever, or finishing without an error, when a process is killed (e.g. due to insufficient memory).
+
+- Use the UCSC download servers `hgdownload.soe.ucsc.edu` and `hgdownload.gi.ucsc.edu`, and verify their SSL certificates.
+
+- Stop before the analysis with an explanation when the name is longer than 255 bytes, or when a batch file contains the same directory written in different ways (e.g. a relative path and an absolute path).
+  The sample and control must be different directories with different names. Upper and lower cases of directory names are not distinguished on any operating system.
+
+- Do not create empty directories outside `DAJIN_Results` when the path of the control contains `..`.
+
+- Accept files whose names are written only in non-ASCII characters (e.g. `試料.fastq`) in the GUI. The extension was lost and the analysis stopped.
+
+- Explain the cause when there are too few reads aligned to the control allele, instead of stopping with an unrelated error such as `FileNotFoundError`.
+
+- Accept one analysis at a time in the GUI. Starting another analysis could mix the files and logs of the running one.
+
+## 🚀 Performance
+
+- In 24 simulated multi-allele samples, the additional checks with `--no-filter` increased median runtime to 1.57 times that of the same build without these checks (maximum 1.90 times). Median peak memory use was virtually unchanged.
+
+- Reduce the computation time of clustering without changing the results. Distances are calculated only between the reads whose mutations differ.
+
+- Reduce the memory usage and computation time of the correction of strand bias in clustering without changing the results.
+
+- Reduce the computation time of counting mutations and unknown bases without changing the results.
+
+## 🔧 Maintenance
+
+- Display the same reads in the HTML/IGV reports whenever the analysis is repeated.
+
+- Verify SSL certificates when genome information is downloaded, and escape allele and sample names embedded in the scripts of reports.
+
+- Add a benchmark that compares the results with simulated alleles of known sequences and percentages (`tests/simulation`).
+
+---
+
+# Past Releases
+
+<!-- <details>
+<summary> v0.X.X (2025-MM-DD) </summary>
+
+</details> -->
+
+<details>
+<summary> v0.9.6 (2026-12-26) </summary>
 
 > [!IMPORTANT]
 > **Please update if you use `DAJIN2 gui`, or if you run batch files made by others.** All the previous versions could delete directories outside `DAJIN_Results`.
@@ -31,14 +145,7 @@
 - `DAJIN2 gui` no longer changes project names, except for removing spaces at both ends. Previously, `Study_` was changed to `Study` without notice, and the existing results of `Study` were replaced. Uploaded files that would be saved with the same file name are also rejected.
 - `launch_report_windows.bat` and `launch_report_mac.command` now accept connections only from the same computer. Previously, other computers on the same network could read the result files while the report was open. Launchers in existing result directories are not updated, so please replace them with the new ones.
 
----
-
-# Past Releases
-
-<!-- <details>
-<summary> v0.X.X (2025-MM-DD) </summary>
-
-</details> -->
+</details>
 
 <details>
 <summary> v0.9.5 (2026-12-25) </summary>

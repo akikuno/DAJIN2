@@ -8,7 +8,7 @@ from typing import Any
 from DAJIN2.utils.fileio import read_lines
 
 
-class BEDError(Exception):
+class BEDError(ValueError):
     """Exception raised for BED file parsing errors."""
 
     def __init__(self, message: str) -> None:

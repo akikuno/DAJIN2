@@ -19,7 +19,7 @@ from pathlib import Path
 
 from DAJIN2 import gui
 from DAJIN2.core import core
-from DAJIN2.utils import bed_handler, config, fileio, input_validator, multiprocess, report_generator
+from DAJIN2.utils import bed_handler, config, fastx_handler, fileio, input_validator, multiprocess, report_generator
 
 try:
     DAJIN_VERSION = importlib.metadata.version("DAJIN2")
@@ -29,7 +29,8 @@ except importlib.metadata.PackageNotFoundError:
 
 def generate_report(name: str, logger: logging.Logger) -> None:
     report_generator.report(name)
-    logger.info(f"\N{PARTY POPPER} Finished! Open {config.DAJIN_RESULTS_DIR}/{name} to see the report.")
+    result_path = (config.DAJIN_RESULTS_DIR / name).resolve()
+    logger.info(f"\N{PARTY POPPER} Finished! Open {result_path} to see the report.")
 
 
 def remove_previous_results(name: str) -> None:
@@ -97,6 +98,15 @@ def execute_single_mode(arguments: dict[str]):
 ################################################################################
 
 
+def discard_outputs(name: str, directory: str) -> None:
+    """Remove the outputs of a sample or control that failed on the way, so that they are not included in the reports."""
+    tempdir = Path(config.TEMP_ROOT_DIR, name)
+    sample_name = fileio.sanitize_name(fastx_handler.extract_filename(directory))
+    Path(tempdir, "result", f"{sample_name}.jsonl").unlink(missing_ok=True)
+    for path_report in Path(tempdir, "report").glob("*"):
+        shutil.rmtree(Path(path_report, sample_name), ignore_errors=True)
+
+
 def validate_headers_of_batch_file(headers: set[str], filepath: str) -> None:
     """Validate the headers of a batch file."""
     required_headers = {"sample", "control", "allele", "name"}
@@ -145,7 +155,8 @@ def run_DAJIN2(
     num_workers: int = 1,
     no_filter: bool = False,
     progress_queue=None,
-) -> None:
+) -> list[str]:
+    """Run DAJIN2 in parallel and return the failed controls or samples."""
     contents = []
     for args in groups:
         args = create_argument_dict(args, server_urls, is_control)
@@ -157,9 +168,9 @@ def run_DAJIN2(
     contents_unique = sorted({args["sample"]: args for args in contents}.values(), key=lambda x: x["sample"])
 
     if is_control:
-        multiprocess.run(core.execute_control, contents_unique, num_workers, progress_queue=progress_queue)
+        return multiprocess.run(core.execute_control, contents_unique, num_workers, progress_queue=progress_queue)
     else:
-        multiprocess.run(core.execute_sample, contents_unique, num_workers, progress_queue=progress_queue)
+        return multiprocess.run(core.execute_sample, contents_unique, num_workers, progress_queue=progress_queue)
 
 
 def execute_batch_mode(arguments: dict[str]):
@@ -170,6 +181,8 @@ def execute_batch_mode(arguments: dict[str]):
         raise FileNotFoundError(f"'{path_batchfile}' does not exist.")
 
     records = fileio.load_batchfile(path_batchfile)
+    if not records:
+        raise ValueError(f"{path_batchfile} contains no samples.")
 
     # Validate Column of the batch file
     headers = set(records[0].keys())
@@ -227,6 +240,7 @@ def execute_batch_mode(arguments: dict[str]):
             )
 
     # Run DAJIN2
+    failed_samples: list[str] = []
     for name, groups in groupby(records, key=lambda x: x["name"]):
         groups: list[dict[str, str]] = list(groups)
         # Set logging to export log to stderr and file
@@ -244,7 +258,7 @@ def execute_batch_mode(arguments: dict[str]):
         remove_previous_results(name)
 
         # Run DAJIN2
-        run_DAJIN2(
+        failed_controls = run_DAJIN2(
             groups,
             server_urls,
             is_control=True,
@@ -252,8 +266,14 @@ def execute_batch_mode(arguments: dict[str]):
             no_filter=arguments["no_filter"],
             progress_queue=progress_queue,
         )
-        run_DAJIN2(
-            groups,
+        # Samples cannot be analyzed without their controls
+        failed = [
+            f"{group['sample']} (control: {group['control']})"
+            for group in groups
+            if group["control"] in failed_controls
+        ]
+        failed_samples_of_name = run_DAJIN2(
+            [group for group in groups if group["control"] not in failed_controls],
             server_urls,
             is_control=False,
             num_workers=arguments["threads"],
@@ -261,13 +281,31 @@ def execute_batch_mode(arguments: dict[str]):
             progress_queue=progress_queue,
         )
 
+        failed += failed_samples_of_name
+        for directory in failed_controls + failed_samples_of_name:
+            discard_outputs(name, directory)
+
         # Finish call
-        generate_report(name, logger)
+        if any(Path("DAJIN_Results", ".tempdir", name, "result").glob("*.jsonl")):
+            generate_report(name, logger)
+        if failed:
+            logger.error(f"{name}: the following samples could not be analyzed: {', '.join(failed)}")
+            failed_samples += [f"{name}: {sample}" for sample in failed]
+        Path("DAJIN_Results", name).mkdir(parents=True, exist_ok=True)
         shutil.move(path_logfile, Path("DAJIN_Results", name))
         if not arguments["debug"]:
-            remove_temporary_directory(name)
+            # The directory does not exist when all the controls fail at the beginning
+            if Path(config.TEMP_ROOT_DIR, name).exists():
+                remove_temporary_directory(name)
         os.environ.pop("DAJIN2_LOGFILE", None)
         os.environ.pop("DAJIN2_LOGLEVEL", None)
+
+    if failed_samples:
+        # Notify the failure after all the other samples are analyzed
+        raise RuntimeError(
+            "The following samples could not be analyzed, and are not included in the reports. "
+            f"Please see the log files in {config.DAJIN_RESULTS_DIR} for details.\n" + "\n".join(failed_samples)
+        )
 
 
 def execute():

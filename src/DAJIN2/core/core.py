@@ -7,8 +7,11 @@ from pathlib import Path
 from DAJIN2.core import classification, clustering, consensus, preprocess, report
 from DAJIN2.core.preprocess.infrastructure.input_formatter import FormattedInputs
 from DAJIN2.utils import allele_handler, fastx_handler, fileio
+from DAJIN2.utils.allele_handler import to_allele_key
 
 logger = logging.getLogger(__name__)
+
+MAX_PERCENT_OF_UNDETERMINED_READS = 10
 
 
 ###########################################################
@@ -214,12 +217,35 @@ def execute_sample(arguments: dict):
 
     logger.info(f"Classify {arguments['sample']}...")
 
-    classif_sample = classification.classify_alleles(
+    classif_sample, counts_undetermined = classification.classify_alleles(
         ARGS.tempdir, ARGS.fasta_alleles, ARGS.sample_name, ARGS.no_filter
     )
 
+    num_undetermined = sum(counts_undetermined.values())
+
     if not classif_sample:
-        raise ValueError(f"{arguments['sample']} has no reads that can be aligned to the alleles.")
+        raise ValueError(
+            f"{arguments['sample']} has no reads that can be assigned to one of the alleles "
+            f"({num_undetermined} reads match two or more alleles equally well)."
+        )
+
+    # Undetermined reads are excluded from the percentages of alleles
+    undetermined = {
+        "READNUM": num_undetermined,
+        "PERCENT": round(num_undetermined / (num_undetermined + len(classif_sample)) * 100, 3),
+        "ALLELES": counts_undetermined,
+    }
+    if num_undetermined:
+        logger.info(
+            f"{num_undetermined} reads ({undetermined['PERCENT']}%) of {arguments['sample']} match two or more alleles "
+            "equally well and are excluded from the percentages of alleles."
+        )
+    if undetermined["PERCENT"] > MAX_PERCENT_OF_UNDETERMINED_READS:
+        logger.warning(
+            f"The percentages of similar alleles in {arguments['sample']} can be underestimated, "
+            "because many reads do not distinguish them. See 'Alleles of undetermined reads' in read_summary.xlsx."
+        )
+    fileio.save_pickle(undetermined, Path(ARGS.tempdir, ARGS.sample_name, "classification", "undetermined.pickle"))
 
     fileio.save_pickle(classif_sample, Path(ARGS.tempdir, ARGS.sample_name, "classification", "classif_sample.pickle"))
 
@@ -229,8 +255,11 @@ def execute_sample(arguments: dict):
 
     logger.info(f"Clustering {arguments['sample']}...")
 
-    labels = clustering.extract_labels(classif_sample, ARGS.tempdir, ARGS.sample_name, ARGS.control_name)
+    labels = clustering.extract_labels(
+        classif_sample, ARGS.tempdir, ARGS.sample_name, ARGS.control_name, no_filter=ARGS.no_filter
+    )
     clust_sample = clustering.add_labels(classif_sample, labels)
+    consensus.split_linked_variants(clust_sample)
     clust_sample = clustering.add_readnum(clust_sample)
     clust_sample = clustering.add_percent(clust_sample)
     clust_sample = clustering.update_labels(clust_sample)
@@ -254,8 +283,9 @@ def execute_sample(arguments: dict):
 
     consensus.cache_mutation_loci(ARGS, clust_downsampled, ARGS.no_filter)
 
+    mixed_labels = set()
     cons_percentages, cons_sequences, cons_midsv_tags, label_before_to_after = consensus.call_consensus(
-        ARGS.tempdir, ARGS.sample_name, ARGS.fasta_alleles, clust_downsampled
+        ARGS.tempdir, ARGS.sample_name, ARGS.fasta_alleles, clust_downsampled, mixed_labels=mixed_labels
     )
 
     map_label_name, map_name_allele = consensus.call_allele_name(cons_sequences, ARGS.fasta_alleles)
@@ -283,6 +313,30 @@ def execute_sample(arguments: dict):
 
     fileio.write_jsonl(RESULT_SAMPLE, Path(ARGS.tempdir, "result", f"{ARGS.sample_name}.jsonl"))
 
+    reliability = report.reliability_evaluator.evaluate_reliability(
+        RESULT_SAMPLE,
+        cons_sequences,
+        ARGS.fasta_alleles,
+        (
+            read["MIDSV"]
+            for read in fileio.read_jsonl(
+                Path(
+                    ARGS.tempdir,
+                    ARGS.control_name,
+                    "midsv",
+                    to_allele_key("control"),
+                    f"{ARGS.control_name}_midsv.jsonl",
+                )
+            )
+        ),
+    )
+    mixed = {map_label_name[label_before_to_after[label]].split("|")[0].capitalize() for label in mixed_labels}
+    for name, indicators in reliability.items():
+        indicators["Consensus warning"] = (
+            "Possible mixed cluster or unresolved insertion. Check individual reads." if name in mixed else ""
+        )
+    fileio.save_pickle(reliability, Path(ARGS.tempdir, ARGS.sample_name, "consensus", "reliability.pickle"))
+
     # FASTA
     report.sequence_exporter.export_to_fasta(ARGS.tempdir, ARGS.sample_name, cons_sequences)
     report.sequence_exporter.export_reference_to_fasta(ARGS.tempdir, ARGS.sample_name)
@@ -299,8 +353,6 @@ def execute_sample(arguments: dict):
     report.bam_exporter.export_to_bam(
         ARGS.tempdir, ARGS.sample_name, ARGS.genome_coordinates, ARGS.threads, RESULT_SAMPLE
     )
-    for path_bam_igvjs in Path(ARGS.tempdir, "cache", ".igvjs").glob(f"{ARGS.control_name}_control.bam*"):
-        shutil.copy(path_bam_igvjs, Path(ARGS.tempdir, "report", ".igvjs", ARGS.sample_name))
 
     ###########################################################
     # Finish call

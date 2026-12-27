@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from DAJIN2.utils import fileio
+from DAJIN2.utils.midsv_handler import is_n_tag
 
 
 def compress_insertion(midsv: list[str], index: int, compress_ins: bool) -> str:
@@ -22,6 +23,9 @@ def compress_insertion(midsv: list[str], index: int, compress_ins: bool) -> str:
             if midsv[j].startswith("+") and not midsv[j][1].isdigit():
                 midsv[j] = f"+{midsv[j].count('|')}{midsv[j].split('|')[-1]}"
     return midsv
+
+
+UNREAD_KMER = "@,N,@"
 
 
 def annotate_cs_tag(midsv: str, mutation: set[str]) -> str:
@@ -45,7 +49,9 @@ def generate_mutation_kmers(
             cs_current = midsv[i][0]  # +, -, *, or =
             if cs_current == "+":
                 midsv = compress_insertion(midsv, i, compress_ins)
-            if cs_current in mutation_loci[i]:
+            if is_n_tag(midsv[i]):
+                mutation_kmers.append(UNREAD_KMER)
+            elif cs_current in mutation_loci[i]:
                 cs_prev = annotate_cs_tag(midsv[i - 1], mutation_loci[i - 1])
                 cs_next = annotate_cs_tag(midsv[i + 1], mutation_loci[i + 1])
                 kmer = ",".join([cs_prev, midsv[i], cs_next])

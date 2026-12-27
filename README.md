@@ -296,10 +296,18 @@ DAJIN2 \
 
 By default, DAJIN2 filters out alleles with read counts below 0.5% to reduce noise and improve accuracy. However, when analyzing rare mutations or somatic mosaicism where minor alleles may be present at very low frequencies, you can use the `--no-filter` option to disable this filtering.
 
+This option also helps distinguish multiple alleles among reads assigned to the control reference when no knock-in sites are present. DAJIN2 checks recurring sequences, short insertions and combinations of substitutions before standard clustering. It checks support on both strands and uses the control to assess sequencing errors. When the evidence is insufficient, standard clustering still applies.
+
+In 24 simulated samples with 20 or 30 alleles, DAJIN2 recovered all 600 expected sequences across samples. Each sample had 20,000 reads, 1,000 control reads and independent substitution errors at 1%. The alleles differed at five substitution sites or by a four-base insertion at one site. They were evenly represented or had 100 reads per minor allele. For alleles with 100 input reads, reported counts ranged from 91 to 175. In separate simulations with only 10 reads per minor allele, DAJIN2 recovered 16 of 57 substitution patterns and 17 of 57 insertion patterns. Detection and abundance estimates depend on the error profile and sequence context.
+
+The 24 simulations shared three reference sequences. They included no insertion, deletion or site-specific sequencing errors. Of the 479,443 reads assigned to alleles, 8,182 (1.7%) went to the wrong allele. The performance of this multi-allele method on real samples remains unverified.
+
+At 10 reads per minor allele, all 16 detected minor substitution patterns came from one of three samples. Two of the three insertion samples each produced one extra group. In 9 of the 17 detected minor insertion groups, most reads came from other alleles. Check the underlying reads before interpreting low read counts.
+
 **When to use `--no-filter`:**
 - Detecting rare somatic mutations (< 0.5% frequency)
 - Analyzing samples with suspected low-level mosaicism
-- Research requiring detection of all possible alleles regardless of frequency
+- Exploring samples that may contain many distinct alleles
 
 **Usage:**
 ```bash
@@ -327,7 +335,7 @@ For this purpose, a CSV or Excel file consolidating the sample information is re
 > For guidance on how to compile sample information, please refer to [this document](https://docs.google.com/presentation/d/e/2PACX-1vSMEmXJPG2TNjfT66XZJRzqJd82aAqO5gJrdEzyhn15YBBr_Li-j5puOgVChYf3jA/embed?start=false&loop=false&delayms=3000).
 
 **Required columns:** `sample`, `control`, `allele`, `name`  
-**Optional columns:** `genome`, `bed` (or `genome_coordinate`), and any custom columns
+**Optional columns:** `genome`, `bed` (or `genome_coordinate`)
 
 **Example CSV with BED files:**
 ```csv
@@ -422,7 +430,7 @@ When executed, your default web browser will open and display the following GUI 
 
 # 📈 Reports
 
-Upon completion of DAJIN2 processing, a directory named `DAJIN_Results/{NAME}` is generated.  
+DAJIN2 creates `DAJIN_Results/{NAME}` in the directory where you started the command. The completion message shows the full path to the report directory.
 Inside the `DAJIN_Results/{NAME}` directory, the following files can be found:  
 
 ```
@@ -484,10 +492,45 @@ In the report, **Allele type** indicates the allele category, and **Percent of r
 ## 2. read_summary.xlsx
 
 read_summary.xlsx lists the read counts and proportions for each allele.  
-The stacked bar chart in the report is a visualization of `read_summary.xlsx`.  
+**Undetermined reads**, which match two or more alleles equally well (e.g., reads that do not reach the locus where the alleles differ), are not included in **Percent of reads**. Their number and their percentage of all the classified reads are shown in **Number of undetermined reads** and **Percent of undetermined reads** for each sample. **Alleles of undetermined reads** shows which alleles they match (e.g., `control / flox: 6`). When there are many undetermined reads, the percentages of these alleles can be underestimated.  
+This exclusion applies when assigning reads to reference alleles before clustering. During subsequent clustering with `--no-filter`, a read equally close to multiple insertion or substitution patterns can still be assigned to one group.
+
+The stacked bar chart in the report is a visualization of `read_summary.xlsx`.
 Use it as a reference when preparing figures for publications.
 
+The following columns help to judge whether an allele, especially a minor one, really exists in the sample. File names and charts do not include this information. Please check these columns for alleles of several percent or less, even if they are reported as `intact`.  
+
+- **Percent of full-length reads**: the percentage of the reads that reach within 50 bases of both ends of the allele. In PCR amplicon sequencing, a much lower percentage than those of the other alleles suggests that the allele is derived from fragments of reads. This column is not informative for samples that are not amplified by PCR.  
+- **Percent of reads with other large mutations**: the percentage of the reads with a deletion, insertion, or inversion of 50 bases or more that the allele does not have. A much higher percentage than that of the control sample suggests that diverse mutations, each of which is too rare to be reported as an allele, are included in the allele, even if it is reported as `intact`. When the percentage is high in a deletion allele, the allele is a collection of similar deletions, and its sequence represents only a part of the reads.  
+- **Percent of sample reads with the same mutation** and **Percent of control reads with the same mutation**: the percentages of the reads that have the mutation of the allele, among the reads that have the mutation, the original sequence, or the sequence of another reported allele at the locus. Reads of all the alleles of the sample are included. These are estimates based on exact matches between a short sequence around the mutation and the bases of each read aligned to the locus, so that reads with a sequencing error in the short sequence are not included in either the numerator or the denominator. When an allele has several mutations, those shared with a more or equally abundant allele are excluded, and the one that is the most frequent in the control is shown. When a mutation is within 10 bases of an excluded one, the control reads that have only the former are counted. When all the mutations are shared with such alleles, the value of a shared mutation is shown, and it does not indicate whether the allele exists. The exception is an allele that shares a large insertion but has other mutations inside it. The value of the sample is that of the latter mutations, and the column of the control is empty because the control does not have the insertion. For an allele that has the same sequence as the control allele and is less abundant than a mutant allele, the column of the sample shows the percentage of the reads that have the original sequence at the mutations of the more abundant alleles, and the column of the control is empty. Otherwise, these columns are empty when the allele has the same sequence as the control allele, when no reads of the control can be evaluated at the locus, or when no short sequence is specific to the mutation (e.g. tandem duplications and shortened homopolymers).  
+  When the percentage in the control is close to that in the sample (e.g. 9% and 3%), the mutation can be a sequencing error that is frequent at the locus, such as an indel in a homopolymer. When the percentage in the sample is much lower than **Percent of reads** (e.g. 0%), the reported sequence is likely to be a mixture of different sequences. The column of the sample is also 0% when no reads can be evaluated (e.g. all the reads have other errors or unread bases at the locus). When an allele has several mutations, these columns do not mean that the other mutations are also errors (e.g. a true large deletion with an error in a homopolymer). When the reads of the sample have more errors than those of the control (e.g. different sequencing runs), a sequencing error can also be much more frequent in the sample. Be careful with alleles of several percent or less in such a case. P values are not shown, because a slight difference in error rates between the sample and the control is significant when there are many reads.  
+- **Possible sequencing errors of**: a more abundant mutant allele (10 times or more) from which the allele differs by only one or two bases. Sequencing errors in the reads of the abundant allele can be reported as such an allele. True mutations can also be similar to each other, so please check the BAM files. For an allele with the same sequence as the control allele, the abundant allele is shown only when it differs from the control by one base and the number of the reads can be explained by twice the average rate of the errors in the control that restore the original base, or when no reads have the original sequence. The original sequence is evaluated as a short sequence around the mutations. In the latter case, the allele can therefore be a mixture of reads with different errors at the mutations, even if it is reported as `control intact`, and the allele shown is not necessarily the origin of the reads. A true control allele can also meet these conditions, for example, when it is about 1% or less, or when all of its few reads have sequencing errors near the mutations.  
+- **Consensus warning** flags an unsupported local combination, an unresolved insertion, or distinct common insertion patterns that remain pooled. DAJIN2 checks up to 1,000 error-corrected reads per cluster at all variable positions, grouping successive positions up to 30 bases apart. Even a rare alternative can trigger a warning. A replacement must occur in at least two reads and normally have at least 20% support at each position. When at least 80% of the reads support one insertion across the positions considered, DAJIN2 pools support by length and considers repeated patterns of the most frequent length, including ties. If no length reaches 80%, the report flags the uncertainty. The count covers the entire cluster. Check individual reads in the BAM file. An empty field does not guarantee full-length support.
+- **Possible PCR chimera of**: two alleles, twice or more as abundant as the allele, whose first and second parts compose it (e.g. `Allele01 + Allele02` for an allele with only one of the two loxP sites). During PCR, an incompletely extended strand can anneal to another allele and produce such a sequence. True alleles can also have such sequences, and they cannot be distinguished from the reads alone. Please confirm the allele by another method, such as PCR with fewer cycles or the genotyping of the offspring.  
+
+The comparison of mutations with the control is based on the ideas of [ampliCan](https://doi.org/10.1101/gr.244293.118) and [CRISPRLungo](https://doi.org/10.1038/s41551-026-01776-7), and the detection of chimeras from two more abundant sequences is based on that of [UCHIME](https://doi.org/10.1093/bioinformatics/btr381) and [DADA2](https://doi.org/10.1038/nmeth.3869). They were implemented independently in DAJIN2.  
+
+### Detection limit
+
+Standard clustering uses mutations that are significantly more frequent in the sample than in the control, except inside knock-in sequences and near the junctions of large mutations (described below). The detection limit depends on the read counts and the error rate at the position. With `--no-filter`, DAJIN2 can also group recurring sequences directly without requiring every position to pass this test. The detection limits below do not apply to this additional step.
+The table shows the approximate percentage of an allele with a single-base substitution that passes this test with a probability of 95%, when the sample and the control have the same number of reads, the allele is 3,000 bases long, and the number of errors in the control is exactly as expected.  
+
+| Reads (each of sample and control) | No error in the control | 0.5% error in the control |
+| ---: | ---: | ---: |
+| 200 | 11% | 13% |
+| 1,000 | 2.3% | 3.9% |
+| 5,000 | 0.5% | 1.6% |
+| 10,000 | 0.2% | 1.2% |
+
+These are theoretical values. The actual limit can be higher, because mutations are also examined for strand bias and errors in homopolymers, and reads are clustered afterwards. The table does not apply to insertions and deletions. Those of less than about 3% can be missed, and the limit is higher in homopolymers. A 1-base deletion in a homopolymer near another mutation (e.g. 10 bases away from a 5-base deletion) can be missed even when 20% of the reads have it, and these reads are included in the allele without it. **The absence of an allele in the report does not mean that the allele is absent from the sample.** Regardless of their percentages, alleles whose insertions at the same position differ only by a few bases (e.g. a 6-base insertion in 40% and a 5-base insertion in 30% of the reads) can be reported as one allele. To detect minor alleles, increase the numbers of reads of both the sample and the control.  
+
+When most of the reads have a substitution (e.g. in homozygous samples), a small number of reads with the original base cannot be distinguished from sequencing errors. They are not reported as a separate allele when their percentage can be explained by twice the average rate of the same type of errors in the control. The limit is therefore higher when the reads have more errors, and lower when there are more reads. Near an insertion, a deletion, or substitutions within 10 bases of each other that many reads share, sequences that differ from a much more frequent one only by one or two bases (or by scattered differences in up to 10% of the bases, when many mutations are close to each other) are included in the latter, unless the reads with the difference are 5% or more (more for the loss of a base in two or more identical bases) relative to those of the more frequent sequence. Minor alleles of less than about 5% can therefore be missed there, even if the percentage exceeds that of the table. Reads that have the original bases at two or more substitutions of the major allele are not affected, unless another allele with only a part of the substitutions is frequent enough to produce them by a single error. The results near such mutations, including the percentages of the alleles, can also change when the FASTA sequences are reverse complemented, because the positions of insertions and deletions in repeated bases depend on the orientation.
+
+Inside a knock-in sequence and within 10 bases of the junctions of large mutations, sequencing errors cannot be estimated from the control. The reads of the allele are therefore divided only by mutations that 20-80% of them have, and insertions and deletions in homopolymers (three or more identical bases) are not used. Other mutations in these regions are not reported as separate alleles, so check them in the BAM files.  
+
 ## 3. BAM and VCF
+
+If the consensus contains an unread base (`N`) at a reference position, the VCF does not call a substitution there. Reconstructing the allele from the VCF may therefore give a reference base where the FASTA has `N`. Check the FASTA and read support before interpreting such positions.
 
 The BAM and VCF directories contain BAM and VCF files classified by allele.  
 In VCF files, `SVLEN` is written only for `<INS>` and `<DEL>`. For the other records with explicit `REF` and `ALT`, the net change in length is the difference in length between `ALT` and `REF`. The length of `<INV>` is `END - POS`.  

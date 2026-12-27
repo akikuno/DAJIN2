@@ -80,7 +80,7 @@ def _classify(tmp_path, fasta_alleles: dict[str, str], reads: dict[str, str]) ->
 
     generate_sam(ARGS, paths_fasta)
     generate_midsv(ARGS)
-    classified = classify_alleles(tmp_path, fasta_alleles, "sample", no_filter=True)
+    classified, _ = classify_alleles(tmp_path, fasta_alleles, "sample", no_filter=True)
     return {record["QNAME"]: record["ALLELE"] for record in classified}
 
 

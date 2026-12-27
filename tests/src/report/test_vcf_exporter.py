@@ -165,11 +165,16 @@ def test_midsv_to_vcf_records_deletion_following_insertion():
     assert records[0]["INFO"]["END"] == 3
 
 
-def test_midsv_to_vcf_records_ignores_unsequenced_ends():
-    midsv_tags = ["=N", "=N", "=A", "=N", "=C", "=N"]
-    records = report.vcf_exporter._midsv_to_vcf_records(midsv_tags, "chr1", 0, "allele01", 50)
+def test_unknown_bases_are_not_described_as_mutations():
+    midsv_tags = ["=N", "=N", "=A", "=N", "=C", "*GN", "=A", "=N"]
+    assert report.vcf_exporter._midsv_to_vcf_records(midsv_tags, "chr1", 0, "allele01", 50) == []
 
-    assert [(r["POS"], r["INFO"]["SVLEN"]) for r in records] == [(3, -1)]
+
+def test_mutations_next_to_unknown_bases_are_described_with_control_bases():
+    midsv_tags = ["=A", "=N", "+T|+T|*GN", "=A", "=N", "-C", "=A"]
+    records = report.vcf_exporter._midsv_to_vcf_records(midsv_tags, "chr1", 0, "allele01", 50, "ACGATCA")
+
+    assert [(r["POS"], r["REF"], r["ALT"]) for r in records] == [(2, "C", "CTT"), (5, "T", "<DEL>")]
 
 
 def test_inversion_on_minus_strand_uses_preceding_base_position():

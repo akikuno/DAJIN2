@@ -11,6 +11,7 @@ _LAZY_EXPORTS: LazyExportMap = {
     "downsample_by_label": (".clust_formatter", "downsample_by_label"),
     "remove_minor_alleles": (".clust_formatter", "remove_minor_alleles"),
     "scale_percentage": (".consensus_formatter", "scale_percentage"),
+    "split_linked_variants": (".linked_variants", "split_linked_variants"),
     "update_key_by_allele_name": (".consensus_formatter", "update_key_by_allele_name"),
     "update_label_percent_readnum_name": (".consensus_formatter", "update_label_percent_readnum_name"),
 }

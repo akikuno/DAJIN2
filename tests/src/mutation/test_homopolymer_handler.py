@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from DAJIN2.core.preprocess.error_correction.homopolymer_handler import (
+from DAJIN2.core.mutation.homopolymer_handler import (
     extract_sequence_errors_in_homopolymer_loci,
     get_repeat_regions,
 )
@@ -109,7 +109,7 @@ class TestGetRepeatRegions:
 class TestExtractSequenceErrorsInHomopolymerLoci:
     """Test extract_sequence_errors_in_homopolymer_loci function."""
 
-    @patch("DAJIN2.core.preprocess.error_correction.homopolymer_handler.get_repeat_regions")
+    @patch("DAJIN2.core.mutation.homopolymer_handler.get_repeat_regions")
     def test_extract_errors_basic(self, mock_get_repeats):
         """Test basic homopolymer error extraction."""
         sequence = "ACGTAAAACCCCTTTT"
@@ -143,7 +143,7 @@ class TestExtractSequenceErrorsInHomopolymerLoci:
         # Function calls get_repeat_regions once for each mutation type (+, -, *)
         assert mock_get_repeats.call_count == 3
 
-    @patch("DAJIN2.core.preprocess.error_correction.homopolymer_handler.get_repeat_regions")
+    @patch("DAJIN2.core.mutation.homopolymer_handler.get_repeat_regions")
     def test_extract_errors_no_homopolymers(self, mock_get_repeats):
         """Test when no homopolymers are found."""
         sequence = "ACGTACGTACGT"
@@ -163,7 +163,7 @@ class TestExtractSequenceErrorsInHomopolymerLoci:
         assert result["-"] == set()
         assert result["*"] == set()
 
-    @patch("DAJIN2.core.preprocess.error_correction.homopolymer_handler.get_repeat_regions")
+    @patch("DAJIN2.core.mutation.homopolymer_handler.get_repeat_regions")
     def test_extract_errors_no_anomalies_in_homopolymers(self, mock_get_repeats):
         """Test when anomalies don't overlap with homopolymers."""
         sequence = "ACGTAAAACCCCTTTT"
@@ -195,7 +195,7 @@ class TestExtractSequenceErrorsInHomopolymerLoci:
         assert result["-"] == set()
         assert result["*"] == set()
 
-    @patch("DAJIN2.core.preprocess.error_correction.homopolymer_handler.get_repeat_regions")
+    @patch("DAJIN2.core.mutation.homopolymer_handler.get_repeat_regions")
     @patch("scipy.spatial.distance.cosine")
     def test_extract_errors_cosine_similarity_threshold(self, mock_cosine, mock_get_repeats):
         """Test cosine similarity threshold for error detection."""
@@ -208,9 +208,9 @@ class TestExtractSequenceErrorsInHomopolymerLoci:
         }
 
         indels_control = {
-            "+": np.array([0, 0, 0, 0, 5, 10, 15, 20]),
-            "-": np.array([0, 0, 0, 0, 8, 12, 16, 20]),
-            "*": np.array([0, 0, 0, 0, 2, 4, 6, 8]),
+            "+": np.array([0, 0, 0, 0, 25, 30, 35, 40]),
+            "-": np.array([0, 0, 0, 0, 15, 20, 25, 30]),
+            "*": np.array([0, 0, 0, 0, 5, 10, 15, 20]),
         }
 
         anomal_loci = {"+": {4, 5, 6, 7}, "-": {4, 5, 6, 7}, "*": {4, 5, 6, 7}}
@@ -228,7 +228,7 @@ class TestExtractSequenceErrorsInHomopolymerLoci:
         assert result["-"] == expected_errors
         assert result["*"] == expected_errors
 
-    @patch("DAJIN2.core.preprocess.error_correction.homopolymer_handler.get_repeat_regions")
+    @patch("DAJIN2.core.mutation.homopolymer_handler.get_repeat_regions")
     def test_extract_errors_empty_anomalies(self, mock_get_repeats):
         """Test with empty anomal_loci."""
         sequence = "AAAACCCC"
@@ -240,9 +240,9 @@ class TestExtractSequenceErrorsInHomopolymerLoci:
         }
 
         indels_control = {
-            "+": np.array([5, 10, 15, 20, 2, 4, 6, 8]),
-            "-": np.array([8, 12, 16, 20, 3, 6, 9, 12]),
-            "*": np.array([2, 4, 6, 8, 1, 3, 5, 7]),
+            "+": np.array([25, 30, 35, 40, 5, 10, 15, 20]),
+            "-": np.array([15, 20, 25, 30, 8, 13, 18, 23]),
+            "*": np.array([5, 10, 15, 20, 3, 8, 13, 18]),
         }
 
         anomal_loci = {"+": set(), "-": set(), "*": set()}
@@ -265,3 +265,14 @@ class TestExtractSequenceErrorsInHomopolymerLoci:
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+def test_evident_insertion_next_to_homopolymer_is_not_an_error():
+    sequence = "ACGTACTTTTCACGT"
+    control = {mut: np.full(len(sequence), 0.5) for mut in "+-*"}
+    sample = {mut: np.full(len(sequence), 0.5) for mut in "+-*"}
+    control["+"][6], sample["+"][6] = 2.2, 70.0
+    control["-"][6], sample["-"][6] = 9.0, 13.0
+    errors = extract_sequence_errors_in_homopolymer_loci(sequence, sample, control, {mut: {6} for mut in "+-*"})
+    assert 6 not in errors["+"]
+    assert 6 in errors["-"]

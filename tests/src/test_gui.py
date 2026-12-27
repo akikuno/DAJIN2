@@ -4,6 +4,7 @@ import io
 import logging
 import queue
 import subprocess
+import threading
 
 import pytest
 from werkzeug.datastructures import FileStorage
@@ -51,6 +52,27 @@ def test_uploaded_files_with_the_same_saved_name_are_rejected(tmp_path):
     gui.validate_uploaded_file_names(files[:2])
     assert len(gui.save_uploaded_files_to_directory(files[:2], tmp_path)) == 2
     assert (tmp_path / "lane_1.fa").read_text() == "lane 1.fa"
+
+
+@pytest.mark.parametrize(
+    "filename, expected",
+    [
+        ("sample.fastq.gz", "sample.fastq.gz"),
+        ("試料.fastq", "upload.fastq"),
+        ("試料.FASTQ.GZ", "upload.FASTQ.GZ"),
+        ("試料1.fq", "1.fq"),
+        ("解析.xlsx", "upload.xlsx"),
+    ],
+)
+def test_extensions_of_uploaded_files_are_kept(filename, expected):
+    assert gui.convert_to_safe_filename(filename) == expected
+
+
+def test_too_long_project_name_is_rejected_with_an_explanation(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    response = gui.app.test_client().post("/submit", data={"name": "a" * 300})
+    assert response.status_code == 400
+    assert "too long" in response.get_json()["error"]
 
 
 def test_open_browser_uses_webbrowser_outside_wsl(monkeypatch):
@@ -143,6 +165,43 @@ def test_progress_log_handler_echoes_parent_logs_to_stdout(capsys):
 
     captured = capsys.readouterr()
     assert "Finished! Open DAJIN_Results/test to see the report." in captured.out
+
+
+def test_only_one_analysis_runs_at_a_time(tmp_path, monkeypatch):
+    is_started, can_finish = threading.Event(), threading.Event()
+
+    def analyze(arguments):
+        is_started.set()
+        can_finish.wait(timeout=30)
+
+    def submit(name="test"):
+        files = {
+            "sample": (io.BytesIO(b"@r\nA\n+\nI\n"), "sample/a.fastq"),
+            "control": (io.BytesIO(b"@r\nA\n+\nI\n"), "control/a.fastq"),
+            "allele": (io.BytesIO(b">control\nA\n"), "a.fa"),
+        }
+        return gui.app.test_client().post("/submit", data={"name": name, **files})
+
+    def wait_for_the_end_of_analysis():
+        assert gui.analysis_lock.acquire(timeout=30)
+        gui.analysis_lock.release()
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(gui.main, "execute_batch_mode", analyze)
+
+    assert submit(name="").status_code == 400  # A rejected submission does not prevent the next one
+    assert submit().status_code == 200
+    assert is_started.wait(timeout=30)
+    uploaded_files = sorted(tmp_path.rglob("*.fastq"))
+    assert len(uploaded_files) == 2
+
+    assert submit().status_code == 409
+    assert sorted(tmp_path.rglob("*.fastq")) == uploaded_files
+
+    can_finish.set()
+    wait_for_the_end_of_analysis()
+    assert submit().status_code == 200
+    wait_for_the_end_of_analysis()
 
 
 ###########################################################

@@ -62,6 +62,21 @@ def is_dissimilar_loci(values_sample, values_control, index: int, is_consensus: 
     return distance / ratio_denominator > 0.9
 
 
+def extract_evident_loci(
+    values_sample: np.ndarray, values_control: np.ndarray, min_excess: float, min_ratio: float = 3
+) -> set[int]:
+    """
+    Extract loci at which mutations (%) are evidently more frequent in the sample than in the control.
+
+    The similarity of the patterns around a locus does not consider the amount of mutations,
+    so that evident mutations can be overlooked (e.g. a 5% substitution, or a 70% insertion next to a homopolymer).
+    """
+    values_sample = np.asarray(values_sample, dtype=float)
+    values_control = np.asarray(values_control, dtype=float)
+    is_evident = (values_sample - values_control >= min_excess) & (values_sample >= values_control * min_ratio)
+    return set(np.flatnonzero(is_evident).tolist())
+
+
 def detect_anomalies(values_sample, values_control, threshold: float, is_consensus: bool = False) -> set[int]:
     """
     Detect anomalies and return indices of outliers.

@@ -8,8 +8,10 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from DAJIN2.core.preprocess.mutation_processing.indel_counter import (
+from DAJIN2.core.mutation.indel_counter import (
+    calc_error_ratios,
     count_indels,
+    count_small_mutations,
     minimize_mutation_counts,
     normalize_indels,
     summarize_indels,
@@ -144,7 +146,7 @@ class TestMinimizeMutationCounts:
 class TestSummarizeIndels:
     """Test summarize_indels function."""
 
-    @patch("DAJIN2.core.preprocess.mutation_processing.indel_counter.fileio.read_jsonl")
+    @patch("DAJIN2.core.mutation.indel_counter.fileio.read_jsonl")
     def test_summarize_indels_integration(self, mock_read_jsonl):
         """Test integration of count_indels and normalize_indels."""
         mock_read_jsonl.return_value = [
@@ -172,7 +174,7 @@ class TestSummarizeIndels:
         # Verify normalization
         assert indels_normalized["+"][1] == 50.0  # 1/2 * 100 = 50%
 
-    @patch("DAJIN2.core.preprocess.mutation_processing.indel_counter.fileio.read_jsonl")
+    @patch("DAJIN2.core.mutation.indel_counter.fileio.read_jsonl")
     def test_summarize_indels_empty_file(self, mock_read_jsonl):
         """Test summarize_indels with empty input file."""
         mock_read_jsonl.return_value = []
@@ -189,3 +191,70 @@ class TestSummarizeIndels:
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+@pytest.mark.parametrize("length, expected", [(1, 1), (49, 1), (50, 0)])
+def test_count_small_mutations(length, expected):
+    """Large deletions and insertions are regarded as unread bases."""
+    deletion = ",".join(["=A"] + ["-A"] * length + ["=A"] * (60 - length))
+    insertion = ",".join(["=A", "+C|" * length + "=A"] + ["=A"] * 59)
+    counts = count_small_mutations(
+        [{"MIDSV": deletion}, {"MIDSV": insertion}, {"MIDSV": "*AC,=A" + ",=A" * 59}], "A" * 61
+    )
+    assert counts["-"][1] == counts["+"][1] == expected
+    assert counts["="][:2] == [2, 1]
+    assert counts["*"][0] == 1
+
+
+def _indels(percent: float, mutations: dict[int, float], length: int = 1000) -> dict[str, np.ndarray]:
+    values = np.full(length, percent)
+    for i, value in mutations.items():
+        values[i] = value
+    return {"+": values, "-": values, "*": values}
+
+
+def _coverages(num_reads: int, length: int = 1000) -> tuple[np.ndarray, np.ndarray]:
+    return np.full(length, num_reads), np.full(length, num_reads)
+
+
+def test_error_ratios_are_not_affected_by_a_large_deletion():
+    """Loci inside a homozygous large deletion have no reads."""
+    sample = _indels(2.0, dict.fromkeys(range(400), 0))
+    coverages_sample, coverages_control = _coverages(10_000)
+    coverages_sample[:400] = 0
+    ratios = calc_error_ratios(sample, _indels(1.0, {}), coverages_sample, coverages_control)
+    assert ratios == pytest.approx({"+": 2.0, "-": 2.0, "*": 2.0}, rel=0.01)
+
+
+def test_error_ratios_are_not_affected_by_mutations():
+    sample = _indels(1.6, dict.fromkeys(range(200), 50))
+    ratios = calc_error_ratios(sample, _indels(0.8, {500: 10}), *_coverages(10_000))
+    assert ratios == pytest.approx({"+": 2.0, "-": 2.0, "*": 2.0}, rel=0.01)
+
+
+@pytest.mark.parametrize(
+    "sample, control",
+    [(_indels(0.5, {}), _indels(1.0, {})), (_indels(0.5, {}, 0), _indels(0.0, {}, 0))],
+)
+def test_error_ratios_are_not_less_than_one(sample, control):
+    assert calc_error_ratios(sample, control, *_coverages(1000, len(sample["*"]))) == {"+": 1.0, "-": 1.0, "*": 1.0}
+
+
+def test_error_ratios_are_moderate_when_the_control_has_few_errors():
+    """The ratio does not change abruptly between no error and an error in the control."""
+    sample = _indels(0.1, {})
+    ratios = [
+        calc_error_ratios(sample, _indels(0.0, dict.fromkeys(range(num), 0.1)), *_coverages(1000))["*"]
+        for num in (0, 1, 5)
+    ]
+    assert ratios == sorted(ratios, reverse=True)
+    assert ratios[0] < ratios[-1] * 1.3
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_error_ratios_do_not_depend_on_the_direction_of_the_sequence(step):
+    """The total percentages are the same at all the loci, but only the first half has more errors in the sample."""
+    sample, control = _indels(3.0, dict.fromkeys(range(500), 7.0)), _indels(5.0, dict.fromkeys(range(500), 1.0))
+    sample, control = ({key: values[::step] for key, values in indels.items()} for indels in (sample, control))
+    ratios = calc_error_ratios(sample, control, *_coverages(100_000))
+    assert ratios == pytest.approx({"+": 5 / 3, "-": 5 / 3, "*": 5 / 3}, rel=0.001)

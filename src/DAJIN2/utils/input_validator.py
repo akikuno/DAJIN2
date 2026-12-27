@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import ssl
 import time
 import unicodedata
 from collections.abc import Iterable
@@ -35,6 +34,9 @@ def update_threads(threads: int) -> int:
 ########################################################################
 
 
+MAX_BYTES_OF_DIRECTORY_NAME = 255  # The limit of common file systems
+
+
 def split_name(name: str) -> list[str]:
     """Split an output name into directory names. Backslashes are also separators for Windows."""
     return name.replace("\\", "/").rstrip("/").split("/")
@@ -46,6 +48,9 @@ def validate_name(name: str) -> None:
     An existing directory of the same name is deleted before the analysis,
     so names such as "..", ".", and absolute paths must not be accepted.
     """
+    if not isinstance(name, str):
+        raise ValueError(f"Invalid name: {name!r}. The name must be text.")
+
     message = (
         f"Invalid name: {name!r}. The name is an output directory inside {config.DAJIN_RESULTS_DIR}, "
         "so absolute paths, names starting with '.', and symbolic links are not accepted."
@@ -53,6 +58,8 @@ def validate_name(name: str) -> None:
     is_unsafe = any(not directory.strip() or directory.strip().startswith(".") for directory in split_name(name))
     if is_unsafe or PureWindowsPath(name).drive or "\0" in name:
         raise ValueError(message)
+    if any(len(os.fsencode(directory)) > MAX_BYTES_OF_DIRECTORY_NAME for directory in split_name(name)):
+        raise ValueError(f"The name is too long (more than {MAX_BYTES_OF_DIRECTORY_NAME} bytes): {name!r}")
 
     # The roots can be symbolic links (e.g. to another disk), but links below them can lead to other directories
     for path_root in (config.DAJIN_RESULTS_DIR, config.TEMP_ROOT_DIR, config.GUI_UPLOAD_ROOT_DIR):
@@ -155,11 +162,15 @@ def validate_directory_names_are_unique(paths: Iterable[str]) -> None:
     directories = {}
     for path in sorted(set(paths)):
         name = unicodedata.normalize("NFC", extract_filename(path)).casefold()
+        if name in directories and Path(directories[name]).resolve() == Path(path).resolve():
+            raise ValueError(
+                f"'{directories[name]}' and '{path}' are the same directory. Please write its path in the same way."
+            )
         if name in directories:
             raise ValueError(
                 f"'{directories[name]}' and '{path}' are regarded as the same sample because the directory names "
-                "before the first dot are the same. Please rename one of the directories, "
-                "or use different names (-n/--name or the 'name' column) for them."
+                "before the first dot are the same. Please rename one of the directories. In a batch file, "
+                "samples in different rows can also be separated by different names in the 'name' column."
             )
         directories[name] = path
 
@@ -206,15 +217,13 @@ def validate_files(SAMPLE: str, CONTROL: str, ALLELE: str) -> None:
 ########################################################################
 
 
-def fetch_html_without_verification(url: str, timeout: int = 10, retries: int = 5) -> str:
+def fetch_html(url: str, timeout: int = 10, retries: int = 5) -> str:
     """
     Fetch HTML with optional retries and clearer error messages.
     """
-    context = ssl._create_unverified_context()  # Create an SSL context that temporarily disables verification
-
     for attempt in range(1, retries + 1):
         try:
-            with urlopen(url, context=context, timeout=timeout) as response:
+            with urlopen(url, timeout=timeout) as response:
                 return response.read().decode("utf-8", "ignore")
         except (HTTPError, URLError, TimeoutError):
             if attempt < retries:
@@ -230,9 +239,7 @@ def format_url(key: str, url: str) -> str:
 
 def get_first_available_url(key: str, urls: list[str]) -> str | None:
     search_keys = {"gggenome": "hg38", "goldenpath": "bigZips"}
-    return next(
-        (url for url in urls if search_keys[key] in fetch_html_without_verification(format_url(key, url))), None
-    )
+    return next((url for url in urls if search_keys[key] in fetch_html(format_url(key, url))), None)
 
 
 def get_available_servers() -> dict[str, str]:
@@ -241,8 +248,8 @@ def get_available_servers() -> dict[str, str]:
             "https://gggenome.dbcls.jp/",
         ],
         "goldenpath": [
-            "https://hgdownload.cse.ucsc.edu/goldenPath",
             "https://hgdownload.soe.ucsc.edu/goldenPath",
+            "https://hgdownload.gi.ucsc.edu/goldenPath",
         ],
     }
 
@@ -250,12 +257,12 @@ def get_available_servers() -> dict[str, str]:
 
     error_messages = {
         "gggenome": """
-        GGGenome servers are currently down.
+        GGGenome servers are currently down, or their SSL certificates cannot be verified.
         To avoid accessing the site, please consider specifying the -b/--bed option.
         Ref: 'https://github.com/akikuno/DAJIN2#using-bed-files-for-genomic-coordinates'
         """,
         "goldenpath": """
-        All UCSC GoldenPath servers are currently down.
+        All UCSC GoldenPath servers are currently down, or their SSL certificates cannot be verified.
         To avoid accessing the site, please consider specifying the -b/--bed option.
         Ref: 'https://github.com/akikuno/DAJIN2#using-bed-files-for-genomic-coordinates'
         """,

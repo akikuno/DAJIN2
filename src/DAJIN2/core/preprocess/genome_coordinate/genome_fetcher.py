@@ -1,17 +1,14 @@
 from __future__ import annotations
 
-import ssl
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 
-def fetch_bed_without_verification(url: str, timeout: int = 10, retries: int = 3) -> list[str]:
-    context = ssl._create_unverified_context()  # Create an SSL context that temporarily disables verification
-
+def fetch_bed(url: str, timeout: int = 10, retries: int = 3) -> list[str]:
     for attempt in range(1, retries + 1):
         try:
-            with urlopen(url, context=context, timeout=timeout) as response:
+            with urlopen(url, timeout=timeout) as response:
                 return [res.split("\t") for res in response.read().decode("utf-8").split("\n") if res]
         except (HTTPError, URLError, TimeoutError) as e:
             if attempt < retries:
@@ -25,7 +22,7 @@ def fetch_bed_without_verification(url: str, timeout: int = 10, retries: int = 3
 
 def fetch_seq_coordinates(genome: str, gggenome_url: str, seq_subset: str) -> dict:
     url = f"{gggenome_url}/{genome}/{seq_subset}"
-    gggenome_results = fetch_bed_without_verification(url + ".bed")
+    gggenome_results = fetch_bed(url + ".bed")
     messages, beds = gggenome_results[0], gggenome_results[1:]
 
     if "ERROR" in messages[0]:
@@ -83,7 +80,7 @@ def fetch_coordinates(genome: str, gggenome_url: str, seq: str) -> dict:
 def fetch_chromosome_size(genome: str, chrom: str, goldenpath_url: str) -> int:
     url = f"{goldenpath_url}/{genome}/bigZips/{genome}.chrom.sizes"
 
-    records = fetch_bed_without_verification(url)
+    records = fetch_bed(url)
     for record in records:
         chrom_name, size = record
         if chrom == chrom_name:
